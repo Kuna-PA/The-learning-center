@@ -231,24 +231,26 @@ function mfaEnrollHtml(username, r) {
   try {
     qr = `<div class="qr-box">${qrSvg(r.uri, { scale: 4, label: `QR ตั้งค่า MFA ของ ${username}` })}</div>`;
   } catch { qr = ''; }
+  // วางเป็นสามชั้นตามลำดับที่มือทำจริง: สแกน → (ถ้าสแกนไม่ได้) พิมพ์กุญแจ → ใส่รหัสยืนยัน
+  // กุญแจแยกออกมาเป็นแถบเต็มความกว้าง เพราะยัดไว้ในข้อย่อยแล้วตกบรรทัดจนอ่านยาก
   return `
     <div class="mfa-enroll">
       ${qr}
-      <div class="mfa-enroll-body">
-        <ol class="bul" style="font-size:13px;line-height:1.85;margin:0 0 4px">
-          <li>เปิดแอป authenticator ในมือถือ แล้วเลือก <b>สแกน QR</b>
-              ${qr ? 'แล้วส่องกล้องที่รูปด้านซ้าย' : ''}</li>
-          <li>สแกนไม่ได้ให้เลือก <b>ใส่กุญแจเอง</b> (Enter a setup key) ประเภท <b>Time based</b>
-              แล้วพิมพ์กุญแจนี้ (เว้นวรรคไม่ต้องพิมพ์)
-            <div class="mfa-key">${esc(r.pretty)}</div></li>
-          <li>แอปจะขึ้นรหัส 6 หลักที่เปลี่ยนทุก 30 วินาที — พิมพ์รหัสที่เห็น<b>ตอนนี้</b>ลงช่องข้างล่าง</li>
-        </ol>
-        <div class="fld" style="max-width:200px;margin:10px 0 0">
-          <label>รหัส 6 หลักจากแอป</label>
-          <input id="mfa-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"
-            placeholder="000000" style="letter-spacing:5px;text-align:center;font-family:var(--mono)"></div>
-        <button class="btn primary sm" id="mfa-on" style="margin-top:10px">ยืนยันและเปิดใช้งาน</button>
-      </div>
+      <ol class="mfa-steps">
+        <li>เปิดแอป authenticator ในมือถือ แล้วเลือก <b>สแกน QR</b>${qr ? ' แล้วส่องที่รูปนี้' : ''}</li>
+        <li>สแกนไม่ได้ ให้เลือก <b>ใส่กุญแจเอง</b> (Enter a setup key)
+            ประเภท <b>Time based</b> แล้วพิมพ์กุญแจด้านล่าง</li>
+        <li>แอปจะขึ้นรหัส 6 หลัก เปลี่ยนใหม่ทุก 30 วินาที</li>
+      </ol>
+    </div>
+    <div class="mfa-key-row">
+      <div class="mfa-key-cap">กุญแจสำหรับพิมพ์เอง · เว้นวรรคไม่ต้องพิมพ์</div>
+      <div class="mfa-key">${esc(r.pretty)}</div>
+    </div>
+    <div class="mfa-confirm">
+      <label for="mfa-code">พิมพ์รหัส 6 หลักที่เห็น<b>ตอนนี้</b></label>
+      <input id="mfa-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000">
+      <button class="btn primary block" id="mfa-on">ยืนยันและเปิดใช้งาน</button>
     </div>`;
 }
 
@@ -295,11 +297,10 @@ async function renderMfaEnrollGate() {
       <div class="login-card wide">
         <div class="brand"><img class="brand-logo" src="assets/logo-full.png" alt="ASD ACADEMY"></div>
         <h1>ลงทะเบียนยืนยันสองขั้นตอน</h1>
-        <p class="sub">ระบบนี้บังคับให้ทุกบัญชีผูกแอป authenticator ก่อนเข้าใช้งาน<br>
-          ทำครั้งเดียว ใช้ได้ตลอด — ถ้าทำมือถือหายให้แจ้งผู้ดูแลระบบรีเซ็ตให้</p>
+        <p class="sub">ทำครั้งเดียว ใช้ได้ตลอด — ถ้าทำมือถือหายให้แจ้งผู้ดูแลระบบรีเซ็ตให้</p>
         ${r.ok ? mfaEnrollHtml(auth.username, r)
       : `<div class="login-err">${esc(r.msg)}</div>`}
-        <button class="btn ghost block" id="mfa-quit" style="margin-top:12px">ออกจากระบบ</button>
+        <button class="btn ghost block mfa-quit" id="mfa-quit">ออกจากระบบ</button>
       </div>
     </div>`;
 
