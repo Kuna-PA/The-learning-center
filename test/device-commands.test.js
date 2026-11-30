@@ -251,3 +251,73 @@ test('netstat ของ Windows อ่าน flag ที่ติดกันไ
     assert.doesNotMatch(o, /LISTENING/);
   });
 });
+
+// ---------------- คำสั่งอื่นที่เจอโรคเดียวกันตอนไล่ดูทั้ง emulator ----------------
+test('คำสั่งที่เหลือก็ต้องอ่าน argument ที่ส่งมา', async (t) => {
+  const dev = linux();
+
+  await t.test('cut -d: -f1 แบบเขียนติดกัน ต้องตัดจริง', () => {
+    assert.equal(run(dev, 'cat /etc/passwd | cut -d: -f1').split('\n')[0], 'root');
+    assert.equal(run(dev, 'cut -d: -f1,3 /etc/passwd').split('\n')[0], 'root:0');
+  });
+
+  await t.test('id ตามด้วยชื่อ ต้องดูของคนนั้น', () => {
+    dev.exec('sudo useradd -m ops1');
+    dev.exec('sudo usermod -aG sudo ops1');
+    assert.match(run(dev, 'id ops1'), /\(ops1\)[\s\S]*sudo/);
+    assert.doesNotMatch(run(dev, 'id ops1'), /\(student\)/, 'ใส่ชื่อมาแล้วยังตอบของตัวเอง');
+    assert.match(run(dev, 'id nobodyhere'), /no such user/);
+  });
+
+  await t.test('ip addr show <iface> เห็นแค่ตัวนั้น และเลข index ไม่เปลี่ยน', () => {
+    const one = run(dev, 'ip addr show ens33');
+    assert.doesNotMatch(one, /\blo\b/);
+    assert.match(one, /^2: ens33:/, 'กรองแล้วเลขลำดับของ interface ต้องยังเป็นเลขเดิม');
+    assert.match(run(dev, 'ip a'), /\blo\b/);
+    assert.doesNotMatch(run(dev, 'ip -6 addr show ens33'), /\blo\b/);
+  });
+
+  await t.test('journalctl -p err กรองเฉพาะระดับ error · --disk-usage เป็นคนละเรื่อง', () => {
+    const err = run(dev, 'journalctl -p err');
+    assert.match(err, /EXT4-fs error/);
+    assert.doesNotMatch(err, /run-parts/, '-p err ไม่ควรมีบรรทัดระดับ info ปน');
+    assert.match(run(dev, 'journalctl --disk-usage'), /take up 56\.0M/);
+  });
+
+  await t.test('openssl x509 -text กางทั้งใบ ส่วน -dates ขอแค่วันที่', () => {
+    const dates = run(dev, 'openssl x509 -in /etc/ssl/cert.pem -noout -dates');
+    assert.equal(dates.split('\n').length, 2);
+    const text = run(dev, 'openssl x509 -in /etc/ssl/cert.pem -noout -text');
+    assert.match(text, /Certificate:[\s\S]*Public Key Algorithm/);
+  });
+
+  await t.test('aide --init คือสร้างฐานเทียบ ไม่ใช่รายงานความต่าง', () => {
+    const init = run(dev, 'sudo aide --init');
+    assert.match(init, /initialized database/);
+    assert.doesNotMatch(init, /found differences/, 'ยังไม่มีฐานให้เทียบ จะรายงานความต่างไม่ได้');
+    assert.match(run(dev, 'sudo aide --check'), /found differences/);
+  });
+
+  await t.test('ansible-playbook --check ต้องไม่นับเป็นการรันจริง', () => {
+    dev.exec('echo "- hosts: all" > site.yml');
+    dev.exec('echo "  tasks:" >> site.yml');
+    dev.exec('echo "    - name: install nginx" >> site.yml');
+    const dry = run(dev, 'ansible-playbook --check site.yml');
+    assert.match(dry, /changed=0/);
+    assert.equal(dev.state.ansibleRuns.length, 0, 'check mode ไม่ควรถูกบันทึกว่ารันจริง');
+    const real = run(dev, 'ansible-playbook site.yml');
+    assert.match(real, /changed=1/);
+    assert.equal(dev.state.ansibleRuns.length, 1);
+  });
+});
+
+test('Get-EventLog แยกตาม log ที่ขอ', () => {
+  const dev = windows();
+  const sec = run(dev, 'Get-EventLog -LogName Security');
+  assert.match(sec, /4625 An account failed to log on/);
+  assert.doesNotMatch(sec, /DCOM/, 'ขอ Security แต่ได้ event ของ System มา');
+  assert.match(run(dev, 'Get-EventLog -LogName System'), /DCOM/);
+  assert.match(run(dev, 'Get-EventLog -LogName Application'), /MsiInstaller/);
+  assert.doesNotMatch(run(dev, 'Get-EventLog -LogName Security -EntryType FailureAudit'), /SuccessAudit/);
+  assert.match(run(dev, 'Get-EventLog -LogName NoSuchLog'), /ไม่พบ log/);
+});

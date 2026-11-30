@@ -59,7 +59,8 @@ function baseFs() {
     root: dir({}, '700'),
     var: dir({
       log: dir({
-        syslog: file('Aug 21 09:00:01 srv01 CRON[1201]: (root) CMD (run-parts /etc/cron.hourly)\nAug 21 09:12:44 srv01 systemd[1]: Started Session 12 of user student.\nAug 21 09:18:02 srv01 kernel: [  822.11] EXT4-fs (sda1): mounted filesystem\n'),
+        // มีบรรทัดระดับ error อยู่ด้วย ไม่งั้น journalctl -p err จะว่างเปล่าตลอด และ Lab ที่ให้ 'หาสาเหตุจาก log' จะไม่มีอะไรให้หา
+        syslog: file('Aug 21 09:00:01 srv01 CRON[1201]: (root) CMD (run-parts /etc/cron.hourly)\nAug 21 09:12:44 srv01 systemd[1]: Started Session 12 of user student.\nAug 21 09:15:20 srv01 kernel: [  788.42] EXT4-fs error (device sda1): ext4_lookup:1784: inode #131074: comm backup.sh: deleted inode referenced\nAug 21 09:16:03 srv01 backup.sh[1588]: error: cannot write to /mnt/backup: Read-only file system\nAug 21 09:18:02 srv01 kernel: [  822.11] EXT4-fs (sda1): mounted filesystem\n'),
         'auth.log': file('Aug 21 09:12:40 srv01 sshd[1440]: Accepted password for student from 192.168.10.55 port 51022 ssh2\nAug 21 09:13:55 srv01 sshd[1466]: Failed password for invalid user admin from 45.9.148.3 port 40122 ssh2\nAug 21 09:13:58 srv01 sshd[1466]: Failed password for invalid user admin from 45.9.148.3 port 40122 ssh2\nAug 21 09:14:02 srv01 sshd[1470]: Failed password for root from 45.9.148.3 port 40190 ssh2\n'),
         nginx: dir({ 'access.log': file('192.168.10.55 - - [21/Aug/2026:09:20:11 +0700] "GET / HTTP/1.1" 200 612\n192.168.10.60 - - [21/Aug/2026:09:20:33 +0700] "GET /api HTTP/1.1" 404 153\n') }),
       }),
@@ -378,27 +379,31 @@ export function createLinux(init = {}) {
         st.ifaces[dev].ip = m[1]; st.ifaces[dev].prefix = +m[2];
         return [];
       }
+      // ระบุชื่อ interface มาก็ต้องเห็นแค่ตัวนั้น — ip addr show ens33 / ip a ens33
+      const only = args.slice(a[0] && a[0] !== 'show' ? 1 : 0).find(x => st.ifaces[x])
+        || args.find(x => st.ifaces[x]);
+      const picked = Object.entries(st.ifaces).filter(([name]) => !only || name === only);
+      // เลขนำหน้าคือ index จริงของ interface ในเคอร์เนล ต้องไม่เปลี่ยนตามการกรอง
+      const idxOf = (name) => Object.keys(st.ifaces).indexOf(name) + 1;
       if (v6) {
         const out6 = [];
-        let k = 1;
-        Object.entries(st.ifaces).forEach(([name, i]) => {
+        picked.forEach(([name, i]) => {
+          const k = idxOf(name);
           out6.push(`${k}: ${name}: <${i.up ? 'BROADCAST,MULTICAST,UP,LOWER_UP' : 'BROADCAST,MULTICAST'}> mtu ${i.mtu || 1500} state ${i.up ? 'UP' : 'DOWN'}`);
           if (name === 'lo') out6.push('    inet6 ::1/128 scope host');
           else {
             (i.ip6 || []).forEach(x => out6.push(`    inet6 ${x.ip}/${x.prefix} scope global`));
             out6.push(`    inet6 ${linkLocal(i.mac)}/64 scope link`);
           }
-          k++;
         });
         return out6;
       }
       const out = [];
-      let n = 1;
-      Object.entries(st.ifaces).forEach(([name, i]) => {
+      picked.forEach(([name, i]) => {
+        const n = idxOf(name);
         out.push(`${n}: ${name}: <${name === 'lo' ? 'LOOPBACK,UP,LOWER_UP' : i.up ? 'BROADCAST,MULTICAST,UP,LOWER_UP' : 'BROADCAST,MULTICAST'}> mtu 1500 state ${i.up ? 'UP' : 'DOWN'}`);
         out.push(`    link/${name === 'lo' ? 'loopback' : 'ether'} ${i.mac} brd ff:ff:ff:ff:ff:ff`);
         if (i.ip) out.push(`    inet ${i.ip}/${i.prefix} brd ${i.ip.split('.').slice(0, 3).join('.')}.255 scope global ${name}`);
-        n++;
       });
       return out;
     }
@@ -1114,8 +1119,13 @@ export function createLinux(init = {}) {
       case 'pwd': out = [st.cwd]; break;
       case 'whoami': out = [st.user]; break;
       case 'id': {
-        const u = st.users[st.user] || { uid: 1000, groups: [st.user] };
-        out = [`uid=${u.uid}(${st.user}) gid=${u.uid}(${st.user}) groups=${u.groups.map(g => `${st.groups[g] ?? 1000}(${g})`).join(',')}`];
+        // ใส่ชื่อผู้ใช้มาก็ต้องดูของคนนั้น ไม่ใช่ของตัวเองเสมอ
+        // เดิมเมิน argument ทิ้ง ทำให้ task แนว "ตรวจว่า ops1 อยู่กลุ่มอะไรบ้าง" ไม่มีความหมาย
+        const who = args.filter(a => !a.startsWith('-'))[0] || st.user;
+        const u = st.users[who];
+        if (!u) { out = [E(`id: '${who}': no such user`)]; break; }
+        const gid = st.groups[u.groups?.[0]] ?? u.uid;
+        out = [`uid=${u.uid}(${who}) gid=${gid}(${u.groups?.[0] || who}) groups=${(u.groups || [who]).map(g => `${st.groups[g] ?? u.uid}(${g})`).join(',')}`];
         break;
       }
       case 'hostname': out = args.length ? (st.hostname = args[0], []) : [st.hostname]; break;
@@ -1198,15 +1208,22 @@ export function createLinux(init = {}) {
         const body = String(n.content || '');
         const tasks = (body.match(/^\s*-\s+name:\s*(.+)$/gm) || []).map(x => x.replace(/^\s*-\s+name:\s*/, '').trim());
         if (!tasks.length) { out = [E('ERROR! playbook ต้องมีอย่างน้อยหนึ่ง task ที่มี name:')]; break; }
-        st.ansibleRuns.push(`ansible-playbook ${f}`);
-        st.ansiblePlays.push({ file: f, tasks });
+        // --check คือซ้อมเปล่า ไม่แตะของจริง จึงต้องไม่นับเป็นการรันและต้องได้ changed=0
+        // ถ้าตอบเหมือนรันจริง ผู้เรียนจะไม่มีทางรู้ว่า --check ปลอดภัยกว่าตรงไหน
+        const dry = args.includes('--check') || args.includes('-C');
+        if (!dry) {
+          st.ansibleRuns.push(`ansible-playbook ${f}`);
+          st.ansiblePlays.push({ file: f, tasks });
+        }
         out = [`PLAY [${(body.match(/^\s*-?\s*hosts:\s*(.+)$/m) || [, 'all'])[1].trim()}] ${'*'.repeat(30)}`, ''];
         tasks.forEach((tk) => {
           out.push(`TASK [${tk}] ${'*'.repeat(Math.max(4, 40 - tk.length))}`);
-          out.push(OK('changed: [localhost]'), '');
+          out.push(dry ? D('ok: [localhost]  (check mode — ยังไม่ได้แก้ของจริง)') : OK('changed: [localhost]'), '');
         });
         out.push(`PLAY RECAP ${'*'.repeat(40)}`);
-        out.push(`localhost : ok=${tasks.length}    changed=${tasks.length}    unreachable=0    failed=0`);
+        out.push(dry
+          ? `localhost : ok=${tasks.length}    changed=0    unreachable=0    failed=0`
+          : `localhost : ok=${tasks.length}    changed=${tasks.length}    unreachable=0    failed=0`);
         break;
       }
 
@@ -1345,9 +1362,21 @@ export function createLinux(init = {}) {
       case 'service': out = systemctl([args[1], args[0]]); break;
       case 'journalctl': {
         const n = node('/var/log/syslog');
+        if (args.includes('--disk-usage')) {
+          out = ['Archived and active journals take up 56.0M in the file system.'];
+          break;
+        }
         out = args.includes('-u') ? [`-- Logs begin at Fri 2026-08-21 08:55:12 +07 --`,
           `Aug 21 08:55:12 ${st.hostname} systemd[1]: Started ${args[args.indexOf('-u') + 1]}.`]
           : n.content.replace(/\n$/, '').split('\n');
+        // -p err = เอาเฉพาะบรรทัดระดับ error ขึ้นไป ไม่ใช่เทมาทั้ง log
+        const pi = args.findIndex(a => a === '-p' || a === '--priority');
+        if (pi >= 0) {
+          const lvl = String(args[pi + 1] || '').toLowerCase();
+          const hard = ['err', 'error', '3', 'crit', '2', 'alert', '1', 'emerg', '0'].includes(lvl);
+          out = out.filter(l => (hard ? /error|fail|denied|refused|critical/i.test(String(l)) : true));
+          if (!out.length) out = [D('-- No entries --')];
+        }
         // -n N = เอาเฉพาะ N บรรทัดท้าย ซึ่งเป็นวิธีดู log ที่ใช้บ่อยที่สุด
         const ni = args.findIndex(a => a === '-n' || a === '--lines');
         const lim = ni >= 0 ? parseInt(args[ni + 1], 10) : NaN;
@@ -1452,14 +1481,39 @@ export function createLinux(init = {}) {
         break;
       }
       case 'cut': {
-        const di = args.indexOf('-d');
-        const fi = args.indexOf('-f');
-        const delim = di >= 0 ? args[di + 1].replace(/^["']|["']$/g, '') : '\t';
-        const fld = fi >= 0 ? +args[fi + 1] : 1;
-        const f = args.filter((a, i) => !a.startsWith('-') && i !== di + 1 && i !== fi + 1);
+        // ของจริงเขียนติดกันได้ทั้งคู่: cut -d: -f1 ซึ่งเป็นรูปที่ทุกคู่มือใช้
+        // เดิมหาแต่ '-d' กับ '-f' แบบแยกคำ จึงกลายเป็นตัดด้วย TAB = ได้ทั้งบรรทัดคืนมา
+        const valueOf = (short, long) => {
+          const i = args.findIndex(a => a === short || a === long);
+          if (i >= 0) return args[i + 1];
+          const glued = args.find(a => a.startsWith(short) && a.length > short.length);
+          if (glued) return glued.slice(short.length);
+          const eq = args.find(a => a.startsWith(long + '='));
+          return eq ? eq.slice(long.length + 1) : null;
+        };
+        const delim = (valueOf('-d', '--delimiter') ?? '\t').replace(/^["']|["']$/g, '');
+        const spec = valueOf('-f', '--fields') || '1';
+        // รองรับทั้ง -f1 · -f1,3 · -f2-4 เพราะสามแบบนี้เจอพอ ๆ กันในงานจริง
+        const want = [];
+        for (const part of String(spec).split(',')) {
+          const r = part.match(/^(\d+)-(\d+)$/);
+          if (r) { for (let i = +r[1]; i <= +r[2]; i++) want.push(i); }
+          else if (/^\d+$/.test(part)) want.push(+part);
+        }
+        const used = new Set();
+        args.forEach((a, i) => {
+          if (a === '-d' || a === '-f' || a === '--delimiter' || a === '--fields') { used.add(i); used.add(i + 1); }
+          else if (a.startsWith('-')) used.add(i);
+        });
+        const f = args.filter((a, i) => !used.has(i));
         const src = f.length ? (node(f[0]) ? node(f[0]).content.replace(/\n$/, '').split('\n') : null) : stdin;
         if (!src) { out = [E('cut: ต้องระบุไฟล์ หรือใช้กับ pipe')]; break; }
-        out = src.map(l => l.split(delim)[fld - 1] ?? '');
+        out = src.map((l) => {
+          const cols = l.split(delim);
+          // บรรทัดที่ไม่มีตัวคั่นเลย ของจริงจะปล่อยผ่านทั้งบรรทัด
+          if (cols.length === 1) return l;
+          return want.map(i => cols[i - 1]).filter(x => x !== undefined).join(delim);
+        });
         break;
       }
       case 'ln': {
@@ -1841,6 +1895,15 @@ export function createLinux(init = {}) {
         break;
       }
       case 'aide': {
+        // --init คือ "ถ่ายรูประบบไว้เป็นฐานเทียบ" จึงรายงานความต่างไม่ได้ ยังไม่มีอะไรให้เทียบ
+        if (args.includes('--init') || args.includes('-i')) {
+          writeFile('/var/lib/aide/aide.db.new.gz', '(aide database)\n');
+          out = ['Start timestamp: 2026-08-21 09:41:33 +0700 (AIDE 0.17.4)',
+            'AIDE initialized database at /var/lib/aide/aide.db.new.gz',
+            '', D('เอาไปใช้จริงต้องเปลี่ยนชื่อเป็น aide.db.gz ก่อน แล้วค่อย aide --check ครั้งต่อไป'),
+            'Number of entries:\t42891'];
+          break;
+        }
         out = ['AIDE 0.17.4 found differences between database and filesystem!!',
           '', 'Summary:', '  Total number of entries:\t42891',
           '  Added entries:\t\t' + (node('/tmp/.hidden') ? '1' : '0'),
@@ -1865,8 +1928,31 @@ export function createLinux(init = {}) {
       }
       case 'openssl': {
         if (args[0] === 'x509') {
-          out = ['notBefore=Jan 15 00:00:00 2026 GMT', 'notAfter=Apr 15 23:59:59 2026 GMT',
-            'subject=CN = www.company.co.th', 'issuer=C = US, O = Let\'s Encrypt, CN = R3'];
+          // -dates/-subject/-issuer คือการ "ขอเฉพาะส่วนนั้น" ส่วน -text คือกางใบรับรองทั้งใบ
+          // เดิมตอบชุดเดียวกันหมด ทำให้ task ที่ให้ดูวันหมดอายุกับดูรายละเอียดเต็มแยกกันไม่ออก
+          const dates = ['notBefore=Jan 15 00:00:00 2026 GMT', 'notAfter=Apr 15 23:59:59 2026 GMT'];
+          const subj = 'subject=CN = www.company.co.th';
+          const issuer = 'issuer=C = US, O = Let\'s Encrypt, CN = R3';
+          const pick = ['-dates', '-subject', '-issuer', '-enddate', '-startdate'].filter(x => args.includes(x));
+          if (args.includes('-text')) {
+            out = ['Certificate:', '    Data:', '        Version: 3 (0x2)',
+              '        Serial Number: 04:1f:9c:22:bd:7a:31:ee',
+              '    Signature Algorithm: sha256WithRSAEncryption',
+              `        Issuer: ${issuer.slice(7)}`, '        Validity',
+              `            Not Before: ${dates[0].slice(10)}`, `            Not After : ${dates[1].slice(9)}`,
+              `        Subject: ${subj.slice(8)}`,
+              '        Subject Public Key Info:', '            Public Key Algorithm: rsaEncryption',
+              '                RSA Public-Key: (2048 bit)', '        X509v3 extensions:',
+              '            X509v3 Subject Alternative Name:',
+              '                DNS:www.company.co.th, DNS:company.co.th'];
+          } else if (pick.length) {
+            out = [];
+            if (args.includes('-dates')) out.push(...dates);
+            if (args.includes('-startdate')) out.push(dates[0]);
+            if (args.includes('-enddate')) out.push(dates[1]);
+            if (args.includes('-subject')) out.push(subj);
+            if (args.includes('-issuer')) out.push(issuer);
+          } else out = [...dates, subj, issuer];
         } else if (args[0] === 's_client') {
           out = ['CONNECTED(00000003)', 'depth=2 C = US, O = Internet Security Research Group, CN = ISRG Root X1',
             'verify return:1', '---', 'SSL handshake has read 5142 bytes', 'Protocol  : TLSv1.3',

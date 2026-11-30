@@ -502,14 +502,38 @@ export function createWindows(init = {}) {
     if (i < 0) return [E('Stop-Process : Cannot find a process with the name or id "' + key + '"')];
     st.processes.splice(i, 1); return [];
   };
-  CMDS['get-eventlog'] = (t) => {
-    const { p, pos } = parseParams(t);
-    const log = p.logname || pos[0] || 'System';
-    return table(['Index', 'Time', 'EntryType', 'Source', 'Message'], [
+  /**
+   * Get-EventLog — แต่ละ log มีเนื้อหาของตัวเอง
+   * เดิมอ่านชื่อ log มาแล้วทิ้ง ตอบตารางเดิมทุกครั้ง ทำให้ task ที่ให้ "ดู Security log
+   * หาการล็อกอินที่ล้มเหลว" ได้ event ของ DNS กับ DCOM มาแทน ซึ่งไม่เกี่ยวกันเลย
+   */
+  const EVENT_LOGS = {
+    system: [
       ['4412', 'Aug 21 09:12', 'Information', 'Service Control Manager', 'The Windows Time service entered the running state.'],
       ['4411', 'Aug 21 09:05', 'Warning', 'DNS', 'The DNS server could not resolve upstream.'],
       ['4410', 'Aug 21 08:55', 'Error', 'DCOM', 'DCOM got error "1084" attempting to start the service.'],
-    ].map(r => r));
+    ],
+    security: [
+      ['9120', 'Aug 21 09:14', 'SuccessAudit', 'Microsoft-Windows-Security-Auditing', '4624 An account was successfully logged on: Administrator (10 RemoteInteractive)'],
+      ['9119', 'Aug 21 09:13', 'FailureAudit', 'Microsoft-Windows-Security-Auditing', '4625 An account failed to log on: admin from 45.9.148.3'],
+      ['9118', 'Aug 21 09:13', 'FailureAudit', 'Microsoft-Windows-Security-Auditing', '4625 An account failed to log on: admin from 45.9.148.3'],
+      ['9117', 'Aug 21 08:58', 'SuccessAudit', 'Microsoft-Windows-Security-Auditing', '4672 Special privileges assigned to new logon: SeBackupPrivilege'],
+    ],
+    application: [
+      ['2210', 'Aug 21 09:10', 'Information', 'MsiInstaller', 'Product: Windows Admin Center -- Installation completed successfully.'],
+      ['2209', 'Aug 21 09:02', 'Error', 'Application Error', 'Faulting application name: backup.exe, exception code 0xc0000005'],
+    ],
+  };
+  CMDS['get-eventlog'] = (t) => {
+    const { p, pos } = parseParams(t);
+    const log = String(p.logname || pos[0] || 'System').toLowerCase();
+    let rows = EVENT_LOGS[log];
+    if (!rows) return [E(`Get-EventLog : ไม่พบ log ชื่อ "${p.logname || pos[0]}" — มีให้ใช้: System, Security, Application`)];
+    // -EntryType Error / -Newest 5 คือสองตัวที่ใช้จริงบ่อยที่สุดเวลาไล่เหตุ
+    if (p.entrytype) rows = rows.filter(r => r[2].toLowerCase().includes(String(p.entrytype).toLowerCase()));
+    if (p.newest) rows = rows.slice(0, +p.newest || rows.length);
+    if (!rows.length) return [D('(ไม่มี event ที่ตรงเงื่อนไข)')];
+    return table(['Index', 'Time', 'EntryType', 'Source', 'Message'], rows);
   };
   CMDS['get-winevent'] = (t) => CMDS['get-eventlog'](t);
   CMDS['get-executionpolicy'] = () => ['Restricted'];
