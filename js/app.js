@@ -14,6 +14,7 @@ import { overview, summarise, toCsv } from './admin-stats.js';
 import { customContent, loadCustomContent, saveCustomContent } from './content.js';
 import { blankCustom, RULE_KINDS, MAX_IMAGE_BYTES, imageBytes } from '../data/custom.js';
 import { levelArt } from '../data/level-art.js';
+import { qrSvg } from './qr.js';
 import {
   FINAL_COUNT, FINAL_UNLOCK_SCORE, FINAL_PASS_SCORE,
   buildFinalSet, finalReadiness, blockersByTrack,
@@ -216,6 +217,95 @@ let loginMode = 'login';
 let serverUsers = null;      // จำนวนบัญชีในระบบ — ใช้ตัดสินว่าจะโชว์คำแนะนำครั้งแรกไหม
 let serverUp = true;
 let openRegister = true;     // เซิร์ฟเวอร์อาจปิดรับสมัครเอง (LC_OPEN_REGISTER=0)
+let requireMfa = false;      // เซิร์ฟเวอร์บังคับลงทะเบียน MFA ก่อนใช้งานไหม (LC_REQUIRE_MFA)
+
+/**
+ * บล็อกลงทะเบียน MFA — ใช้ร่วมกันสองที่ คือหน้าบัญชีของตัวเอง กับหน้าบังคับลงทะเบียนตอนเข้าใช้งาน
+ * ทำเป็นฟังก์ชันเดียวเพราะเนื้อหาขั้นตอนต้องตรงกันเสมอ ถ้าแยกเขียนสองชุดจะเพี้ยนกันภายหลัง
+ * @param {string} username ชื่อบัญชี (โชว์ในคำแนะนำ)
+ * @param {{uri:string, pretty:string}} r ผลจาก auth.mfaSetup()
+ */
+function mfaEnrollHtml(username, r) {
+  // QR อ่านง่ายกว่าพิมพ์กุญแจ 32 ตัวเยอะ แต่ถ้าสร้างไม่ได้ก็ยังต้องเหลือทางพิมพ์เองไว้
+  let qr = '';
+  try {
+    qr = `<div class="qr-box">${qrSvg(r.uri, { scale: 4, label: `QR ตั้งค่า MFA ของ ${username}` })}</div>`;
+  } catch { qr = ''; }
+  return `
+    <div class="mfa-enroll">
+      ${qr}
+      <div class="mfa-enroll-body">
+        <ol class="bul" style="font-size:13px;line-height:1.85;margin:0 0 4px">
+          <li>เปิดแอป authenticator ในมือถือ แล้วเลือก <b>สแกน QR</b>
+              ${qr ? 'แล้วส่องกล้องที่รูปด้านซ้าย' : ''}</li>
+          <li>สแกนไม่ได้ให้เลือก <b>ใส่กุญแจเอง</b> (Enter a setup key) ประเภท <b>Time based</b>
+              แล้วพิมพ์กุญแจนี้ (เว้นวรรคไม่ต้องพิมพ์)
+            <div class="mfa-key">${esc(r.pretty)}</div></li>
+          <li>แอปจะขึ้นรหัส 6 หลักที่เปลี่ยนทุก 30 วินาที — พิมพ์รหัสที่เห็น<b>ตอนนี้</b>ลงช่องข้างล่าง</li>
+        </ol>
+        <div class="fld" style="max-width:200px;margin:10px 0 0">
+          <label>รหัส 6 หลักจากแอป</label>
+          <input id="mfa-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"
+            placeholder="000000" style="letter-spacing:5px;text-align:center;font-family:var(--mono)"></div>
+        <button class="btn primary sm" id="mfa-on" style="margin-top:10px">ยืนยันและเปิดใช้งาน</button>
+      </div>
+    </div>`;
+}
+
+/** ผูกปุ่มของบล็อกข้างบน — onDone เรียกเมื่อเปิดใช้งานสำเร็จแล้ว */
+function wireMfaEnroll(onDone) {
+  const code = $('#mfa-code'), btn = $('#mfa-on');
+  if (!code || !btn) return;
+  code.focus();
+  code.addEventListener('keydown', (e) => { if (e.key === 'Enter') btn.click(); });
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    const got = await auth.mfaEnable(code.value.trim());
+    btn.disabled = false;
+    if (!got.ok) { code.select(); return toast(got.msg, 'bad'); }
+    toast('เปิดการยืนยันสองขั้นตอนแล้ว', 'ok');
+    onDone();
+  });
+}
+
+/**
+ * หน้าบังคับลงทะเบียน MFA — ขึ้นก่อนเข้าใช้งานเมื่อเซิร์ฟเวอร์ตั้ง LC_REQUIRE_MFA ไว้
+ * ขอกุญแจใหม่ทุกครั้งที่เข้าหน้านี้ เพราะคนที่ค้างไว้ครึ่งทางอาจลบบัญชีในแอปไปแล้ว
+ * ด่านจริงอยู่ที่เซิร์ฟเวอร์ หน้านี้แค่ทำให้ผู้ใช้ทำตามได้สะดวก
+ */
+async function renderMfaEnrollGate() {
+  const lw = $('#login-wrap');
+  lw.hidden = false;
+  $('#app').hidden = true;
+  lw.innerHTML = `<div class="login-shell enroll"><section class="login-hero">
+      <span class="hero-pill">⚡ ศูนย์ฝึกอบรม IT Infrastructure &amp; System Engineering</span>
+      <img class="hero-art" src="assets/levels/lv5.png" alt="" loading="eager" decoding="async">
+    </section><div class="login-card"><h1>กำลังเตรียมการลงทะเบียน...</h1></div></div>`;
+
+  const r = await auth.mfaSetup();
+  // ขอกุญแจไม่ได้เพราะเปิดไปแล้ว (เช่น ทำค้างไว้อีกแท็บ) — เข้าใช้งานได้เลย
+  if (!r.ok && (await auth.refresh())?.mfaEnabled) return startSession();
+
+  lw.innerHTML = `
+    <div class="login-shell enroll">
+      <section class="login-hero">
+        <span class="hero-pill">⚡ ศูนย์ฝึกอบรม IT Infrastructure &amp; System Engineering</span>
+        <img class="hero-art" src="assets/levels/lv5.png" alt="" loading="eager" decoding="async">
+      </section>
+      <div class="login-card wide">
+        <div class="brand"><img class="brand-logo" src="assets/logo-full.png" alt="ASD ACADEMY"></div>
+        <h1>ลงทะเบียนยืนยันสองขั้นตอน</h1>
+        <p class="sub">ระบบนี้บังคับให้ทุกบัญชีผูกแอป authenticator ก่อนเข้าใช้งาน<br>
+          ทำครั้งเดียว ใช้ได้ตลอด — ถ้าทำมือถือหายให้แจ้งผู้ดูแลระบบรีเซ็ตให้</p>
+        ${r.ok ? mfaEnrollHtml(auth.username, r)
+      : `<div class="login-err">${esc(r.msg)}</div>`}
+        <button class="btn ghost block" id="mfa-quit" style="margin-top:12px">ออกจากระบบ</button>
+      </div>
+    </div>`;
+
+  $('#mfa-quit').addEventListener('click', async () => { await auth.logout(); renderLogin(); });
+  wireMfaEnroll(() => startSession());
+}
 
 /**
  * ขั้นที่สองของการล็อกอิน — ขอรหัส 6 หลักจากแอป authenticator
@@ -360,6 +450,10 @@ async function startSession() {
     toast('ต้องตั้งรหัสผ่านใหม่ก่อน จึงจะเข้าใช้งานส่วนอื่นได้', 'bad');
     return;
   }
+  // บังคับลงทะเบียน MFA — ต้องอยู่หลังด่านเปลี่ยนรหัส เพราะบัญชีใหม่ติดทั้งสองอย่าง
+  // และต้องเปลี่ยนรหัสที่ผู้ดูแลตั้งให้ก่อน ไม่งั้นผูกแอปกับรหัสที่คนอื่นก็รู้
+  if (requireMfa && !auth.isLocal && !auth.current.mfaEnabled) return renderMfaEnrollGate();
+
   await loadCustomContent();          // ต้องมาก่อนเรนเดอร์ ไม่งั้นบทเรียนที่เพิ่มเองจะยังไม่โผล่
   await setStoreUser(auth.username);
   if (auth.isAdmin) await auth.loadUsers();
@@ -1879,12 +1973,16 @@ function vAccount() {
             <div style="font-weight:700;color:var(--ok)">✅ เปิดใช้งานอยู่</div>
             <div class="muted" style="font-size:12.6px;line-height:1.7;margin-top:4px">
               ทุกครั้งที่เข้าสู่ระบบจะต้องใส่รหัส 6 หลักจากแอป authenticator เพิ่มอีกขั้น
-              ถ้าทำมือถือหายให้แจ้งผู้ดูแลระบบปิดให้</div>
+              ถ้าทำมือถือหายให้แจ้งผู้ดูแลระบบรีเซ็ตให้</div>
           </div>
         </div>
+        ${requireMfa ? `<div class="hint-box" style="margin-top:14px">
+          ระบบนี้บังคับให้ทุกบัญชีเปิดการยืนยันสองขั้นตอน จึงปิดเองไม่ได้ —
+          เปลี่ยนมือถือหรือทำเครื่องหายให้แจ้งผู้ดูแลระบบ <b>รีเซ็ต MFA</b> ให้
+          แล้วลงทะเบียนใหม่ตอนเข้าสู่ระบบครั้งถัดไป</div>` : `
         <div class="fld" style="margin-top:14px;max-width:320px"><label>ยืนยันด้วยรหัสผ่านของคุณเพื่อปิด</label>
           <input id="mfa-pass" type="password" autocomplete="current-password"></div>
-        <button class="btn sm danger" id="mfa-off">ปิดการยืนยันสองขั้นตอน</button>
+        <button class="btn sm danger" id="mfa-off">ปิดการยืนยันสองขั้นตอน</button>`}
       ` : `
         <div class="muted" style="font-size:12.8px;line-height:1.75;margin-bottom:14px">
           เพิ่มอีกชั้นนอกเหนือจากรหัสผ่าน — ต้องใส่รหัส 6 หลักที่เปลี่ยนทุก 30 วินาทีจากแอปในมือถือด้วย
@@ -1910,27 +2008,8 @@ function vAccount() {
     const r = await auth.mfaSetup();
     if (!r.ok) return toast(r.msg, 'bad');
     $('#mfa-start').hidden = true;
-    $('#mfa-steps').innerHTML = `
-      <ol class="bul" style="font-size:13px;line-height:1.9">
-        <li>เปิดแอป authenticator ในมือถือ แล้วเลือก <b>เพิ่มบัญชีแบบใส่กุญแจเอง</b>
-            (Enter a setup key / Enter key manually)</li>
-        <li>ชื่อบัญชีใส่อะไรก็ได้ เช่น <code>ASD ACADEMY (${esc(u.username)})</code>
-            ประเภทเลือก <b>Time based</b></li>
-        <li>กุญแจคือชุดนี้ — พิมพ์ให้ครบทุกตัว (เว้นวรรคไม่ต้องพิมพ์ก็ได้)
-          <div class="mfa-key">${esc(r.pretty)}</div></li>
-        <li>แอปจะขึ้นรหัส 6 หลักที่เปลี่ยนทุก 30 วินาที — พิมพ์รหัสที่เห็นตอนนี้ลงช่องข้างล่าง</li>
-      </ol>
-      <div class="fld" style="max-width:220px"><label>รหัส 6 หลักจากแอป</label>
-        <input id="mfa-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000"></div>
-      <button class="btn primary sm" id="mfa-on">เปิดใช้งาน</button>`;
-    $('#mfa-code').focus();
-    $('#mfa-code').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#mfa-on').click(); });
-    $('#mfa-on').addEventListener('click', async () => {
-      const got = await auth.mfaEnable($('#mfa-code').value.trim());
-      if (!got.ok) return toast(got.msg, 'bad');
-      toast('เปิดการยืนยันสองขั้นตอนแล้ว', 'ok');
-      vAccount();
-    });
+    $('#mfa-steps').innerHTML = mfaEnrollHtml(u.username, r);
+    wireMfaEnroll(() => vAccount());
   });
 
   $('#mfa-off')?.addEventListener('click', async () => {
@@ -2213,8 +2292,9 @@ function vAdminUsers() {
           <button class="btn ghost" data-act="cancel" data-u="${u.username}">ยกเลิก</button>
         </div>
         ${u.mfaEnabled ? `<div class="row" style="margin-top:10px;gap:10px;align-items:center">
-          <span class="muted" style="font-size:12.3px">🔐 เปิดการยืนยันสองขั้นตอนอยู่ — ใช้ตอนผู้เรียนทำมือถือหาย</span>
-          <button class="btn sm danger" data-act="mfaoff" data-u="${u.username}">ปิด MFA ให้</button>
+          <span class="muted" style="font-size:12.3px">🔐 เปิดการยืนยันสองขั้นตอนอยู่ —
+            รีเซ็ตเมื่อผู้เรียนเปลี่ยนมือถือหรือทำเครื่องหาย</span>
+          <button class="btn sm danger" data-act="mfareset" data-u="${u.username}">รีเซ็ต MFA</button>
         </div>` : ''}
       </td></tr>`;
   }).join('')}
@@ -2271,11 +2351,14 @@ function vAdminUsers() {
       toast(`บันทึกข้อมูลของ ${un} แล้ว`, 'ok');
       return vAdminUsers();
     }
-    if (act === 'mfaoff') {
-      if (!confirm(`ปิดการยืนยันสองขั้นตอนของ ${un} ใช่หรือไม่?\nเจ้าตัวจะเข้าสู่ระบบด้วยรหัสผ่านอย่างเดียวได้ทันที`)) return;
+    if (act === 'mfareset') {
+      if (!confirm(`รีเซ็ต MFA ของ ${un} ใช่หรือไม่?\n\n`
+        + `• กุญแจเดิมในแอป authenticator จะใช้ไม่ได้อีก\n`
+        + `• ถ้าค้างล็อกอินอยู่ที่ไหน จะถูกเตะออกจากระบบทั้งหมด\n`
+        + `• เจ้าตัวต้องลงทะเบียนใหม่ตอนเข้าสู่ระบบครั้งถัดไป`)) return;
       const r = await auth.adminUpdateProfile(un, { mfaEnabled: false });
       if (!r.ok) return toast(r.msg, 'bad');
-      toast(`ปิด MFA ของ ${un} แล้ว`, 'ok');
+      toast(`รีเซ็ต MFA ของ ${un} แล้ว — ให้เจ้าตัวลงทะเบียนใหม่`, 'ok');
       return vAdminUsers();
     }
     if (act === 'pass') {
@@ -2746,6 +2829,7 @@ registerServiceWorker(() => toast('มีเวอร์ชันใหม่ข
   const info = await auth.serverInfo();
   serverUsers = info ? info.users : null;
   openRegister = !info || info.openRegister !== false;
+  requireMfa = !!(info && info.requireMfa);
   if (auth.current) await startSession();
   else renderLogin();
 })();

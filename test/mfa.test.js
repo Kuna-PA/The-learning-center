@@ -193,3 +193,109 @@ test('ผู้ดูแลแก้ข้อมูลผู้เรียน�
     assert.equal(r.data.user.username, 'ploy');
   });
 });
+
+// ---------------- บังคับลงทะเบียนก่อนใช้งาน ----------------
+test('ค่าเริ่มต้นของเซิร์ฟเวอร์คือบังคับลงทะเบียน MFA ก่อนใช้งาน', async (t) => {
+  // ไม่ส่ง LC_REQUIRE_MFA เลย = ได้ค่าเริ่มต้นจริงของเซิร์ฟเวอร์ (helper ปิดไว้ให้เทสต์อื่น)
+  const srv = await startServer({ LC_REQUIRE_MFA: undefined });
+  t.after(() => srv.stop());
+
+  assert.equal((await (await fetch(srv.base + '/api/health')).json()).requireMfa, true,
+    'ถ้าค่าเริ่มต้นเป็นปิด จะไม่มีใครรู้เลยจนกว่าจะมีคนลองยิง API ตรง');
+
+  const u = client(srv.base);
+  await u.req('POST', '/api/auth/register', { username: 'nid', password: 'pass12345' });
+
+  await t.test('ยังไม่ลงทะเบียน = เซิร์ฟเวอร์ปฏิเสธเส้นทางใช้งานจริง ไม่ใช่แค่ซ่อนปุ่มที่หน้าจอ', async () => {
+    for (const [method, path] of [['GET', '/api/progress'], ['PUT', '/api/progress'],
+      ['DELETE', '/api/progress'], ['GET', '/api/admin/users']]) {
+      const r = await u.req(method, path, method === 'PUT' ? { data: {} } : undefined);
+      assert.equal(r.status, 403, `${method} ${path}`);
+      assert.equal(r.data.code, 'mfa_setup', `${method} ${path} ต้องบอกหน้าเว็บได้ว่าให้ไปลงทะเบียน`);
+    }
+  });
+
+  let secret = null;
+  await t.test('เส้นทางที่ต้องเหลือไว้ให้ลงทะเบียนให้จบได้', async () => {
+    assert.equal((await u.req('GET', '/api/auth/me')).status, 200);
+    const setup = await u.req('POST', '/api/auth/mfa/setup');
+    assert.equal(setup.status, 200, 'ขอกุญแจไม่ได้ = ลงทะเบียนไม่ได้ = ล็อกทุกคนออกจากระบบถาวร');
+    secret = setup.data.secret;
+    assert.equal((await u.req('POST', '/api/auth/mfa/enable', { code: '000000' })).status, 400,
+      'รหัสผิดต้องได้ 400 จากตัวตรวจรหัส ไม่ใช่ 403 จากด่าน');
+  });
+
+  await t.test('ลงทะเบียนเสร็จแล้วใช้งานได้ทันทีโดยไม่ต้องล็อกอินใหม่', async () => {
+    assert.equal((await u.req('POST', '/api/auth/mfa/enable', { code: totp(secret) })).status, 200);
+    assert.equal((await u.req('GET', '/api/progress')).status, 200);
+    assert.equal((await u.req('PUT', '/api/progress', { data: {} })).status, 200);
+  });
+
+  await t.test('ผู้ดูแลก็ไม่ได้รับการยกเว้น', async () => {
+    const admin = client(srv.base);
+    await admin.req('POST', '/api/auth/login', { username: 'admin', password: srv.adminPass });
+    // บัญชี admin ที่ระบบสร้างให้ติดด่านเปลี่ยนรหัสก่อน — ด่านเปลี่ยนรหัสต้องมาก่อนด่าน MFA
+    // ไม่งั้นจะไปผูกแอป authenticator ทั้งที่รหัสผ่านยังเป็นตัวที่คนอื่นก็รู้
+    const locked = await admin.req('POST', '/api/auth/mfa/setup');
+    assert.equal(locked.status, 403);
+    assert.equal(locked.data.code, 'must_change');
+
+    await admin.req('POST', '/api/auth/password', { oldPass: srv.adminPass, newPass: 'admin-new-98765' });
+    const blocked = await admin.req('GET', '/api/admin/users');
+    assert.equal(blocked.status, 403);
+    assert.equal(blocked.data.code, 'mfa_setup');
+
+    const s = (await admin.req('POST', '/api/auth/mfa/setup')).data.secret;
+    assert.equal((await admin.req('POST', '/api/auth/mfa/enable', { code: totp(s) })).status, 200);
+    assert.equal((await admin.req('GET', '/api/admin/users')).status, 200);
+  });
+});
+
+test('ปิดการบังคับได้ด้วย LC_REQUIRE_MFA=0 — เผื่อห้องอบรมที่ไม่มีมือถือ', async (t) => {
+  const srv = await startServer({ LC_REQUIRE_MFA: '0' });
+  t.after(() => srv.stop());
+  assert.equal((await (await fetch(srv.base + '/api/health')).json()).requireMfa, false);
+
+  const u = client(srv.base);
+  await u.req('POST', '/api/auth/register', { username: 'tum', password: 'pass12345' });
+  assert.equal((await u.req('GET', '/api/progress')).status, 200, 'ไม่บังคับก็ต้องใช้งานได้เลย');
+});
+
+test('ผู้ดูแลรีเซ็ต MFA แล้วเจ้าตัวต้องลงทะเบียนใหม่ และถูกเตะออกจากเครื่องที่ค้างอยู่', async (t) => {
+  const srv = await startServer({ LC_REQUIRE_MFA: undefined });
+  t.after(() => srv.stop());
+
+  const u = client(srv.base);
+  await u.req('POST', '/api/auth/register', { username: 'ying', password: 'pass12345' });
+  const old = (await u.req('POST', '/api/auth/mfa/setup')).data.secret;
+  await u.req('POST', '/api/auth/mfa/enable', { code: totp(old) });
+  assert.equal((await u.req('GET', '/api/progress')).status, 200);
+
+  const admin = client(srv.base);
+  await admin.req('POST', '/api/auth/login', { username: 'admin', password: srv.adminPass });
+  await admin.req('POST', '/api/auth/password', { oldPass: srv.adminPass, newPass: 'admin-new-98765' });
+  const as = (await admin.req('POST', '/api/auth/mfa/setup')).data.secret;
+  await admin.req('POST', '/api/auth/mfa/enable', { code: totp(as) });
+
+  assert.equal((await admin.req('PATCH', '/api/admin/user/ying', { mfaEnabled: false })).status, 200);
+
+  await t.test('เซสชันที่ค้างอยู่ของเจ้าตัวต้องใช้ไม่ได้อีก', async () => {
+    // เหตุผลที่ต้องเตะออก: ที่ต้องรีเซ็ตคือ "มือถือหาย" ซึ่งอาจแปลว่าเครื่องอยู่ในมือคนอื่น
+    assert.equal((await u.req('GET', '/api/auth/me')).data.user, null);
+    assert.equal((await u.req('GET', '/api/progress')).status, 401);
+  });
+
+  await t.test('กุญแจเดิมในแอปต้องใช้ไม่ได้ และต้องลงทะเบียนใหม่ก่อนใช้งาน', async () => {
+    const fresh = client(srv.base);
+    const r = await fresh.req('POST', '/api/auth/login', { username: 'ying', password: 'pass12345' });
+    assert.equal(r.data.mfaRequired, undefined, 'กุญแจถูกลบแล้ว จึงไม่ต้องถามรหัส 6 หลักอีก');
+    assert.equal((await fresh.req('GET', '/api/progress')).data.code, 'mfa_setup');
+
+    const next = (await fresh.req('POST', '/api/auth/mfa/setup')).data.secret;
+    assert.notEqual(next, old, 'ต้องได้กุญแจใหม่ ไม่ใช่กุญแจเดิมที่อยู่ในมือถือที่หายไป');
+    assert.equal((await fresh.req('POST', '/api/auth/mfa/enable', { code: totp(old) })).status, 400,
+      'กุญแจเดิมต้องใช้ยืนยันไม่ได้แล้ว');
+    assert.equal((await fresh.req('POST', '/api/auth/mfa/enable', { code: totp(next) })).status, 200);
+    assert.equal((await fresh.req('GET', '/api/progress')).status, 200);
+  });
+});

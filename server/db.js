@@ -93,7 +93,8 @@ const S = {
 
   // ---------- sessions ----------
   insertSession: q('INSERT INTO sessions (token, username, created_at, expires_at) VALUES (?, ?, ?, ?)'),
-  getSession: q(`SELECT s.token, s.username, s.expires_at, u.display, u.role, u.disabled, u.must_change
+  getSession: q(`SELECT s.token, s.username, s.expires_at, u.display, u.role, u.disabled, u.must_change,
+                        u.mfa_enabled
                  FROM sessions s JOIN users u ON u.username = s.username
                  WHERE s.token = ?`),
   deleteSession: q('DELETE FROM sessions WHERE token = ?'),

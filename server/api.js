@@ -14,6 +14,14 @@ import {
 export const OPEN_REGISTER = process.env.LC_OPEN_REGISTER !== '0';
 
 /**
+ * บังคับให้ทุกบัญชีลงทะเบียนยืนยันสองขั้นตอนก่อนใช้งาน (ค่าเริ่มต้น: บังคับ)
+ * ตั้ง LC_REQUIRE_MFA=0 เพื่อปิดการบังคับ — เผื่อไว้สองกรณี
+ *   1. ห้องอบรมที่ผู้เรียนไม่มีมือถือติดตัว
+ *   2. ผู้ดูแลทำมือถือหายเองและไม่มีใครรีเซ็ตให้ (คู่กับ scripts/reset-mfa.mjs)
+ */
+export const REQUIRE_MFA = process.env.LC_REQUIRE_MFA !== '0';
+
+/**
  * IP ของผู้เรียก — ใช้จำกัดการเดารหัส
  * ไม่เชื่อ X-Forwarded-For เว้นแต่ตั้ง LC_TRUST_PROXY=1 เอง
  * เพราะถ้าเชื่อทั้งที่ไม่มี proxy ใครก็ปลอม header หนีการนับได้
@@ -28,6 +36,13 @@ const clientIp = (req) => {
 
 // เส้นทางที่ยังเรียกได้ทั้งที่ยังไม่ได้เปลี่ยนรหัสเริ่มต้น
 const ALLOW_WHILE_LOCKED = new Set(['auth/me', 'auth/password', 'auth/logout', 'health']);
+
+// เส้นทางที่ยังเรียกได้ทั้งที่ยังไม่ได้ลงทะเบียน MFA — พอให้ลงทะเบียนให้จบได้เท่านั้น
+// ต้องมี auth/password ด้วย เพราะบัญชีที่ผู้ดูแลเพิ่งสร้างต้องเปลี่ยนรหัสก่อนแล้วจึงตั้ง MFA
+const ALLOW_WHILE_NO_MFA = new Set([
+  'auth/me', 'auth/password', 'auth/logout', 'auth/profile',
+  'auth/mfa/setup', 'auth/mfa/enable', 'health',
+]);
 
 const json = (res, code, body, headers = {}) => {
   const txt = JSON.stringify(body);
@@ -142,9 +157,20 @@ export default async function api(req, res, pathname) {
     catch (e) { return json(res, 400, { error: e.message }); }
   }
 
+  const route = parts.join('/');
+
   // บังคับเปลี่ยนรหัสที่ "เซิร์ฟเวอร์" ไม่ใช่แค่ที่หน้าจอ — ไม่งั้นข้ามได้ด้วยการยิง API ตรง
-  if (me && me.mustChange && !ALLOW_WHILE_LOCKED.has(parts.join('/'))) {
+  if (me && me.mustChange && !ALLOW_WHILE_LOCKED.has(route)) {
     return json(res, 403, { error: 'ต้องตั้งรหัสผ่านใหม่ก่อนจึงจะใช้งานส่วนอื่นได้', code: 'must_change' });
+  }
+
+  // บังคับลงทะเบียน MFA ก่อนใช้งาน — ด่านอยู่ที่เซิร์ฟเวอร์ด้วยเหตุผลเดียวกับข้างบน
+  // ถ้าเช็คแค่ที่หน้าจอ ใครเปิด DevTools ยิง /api/progress ตรง ๆ ก็ข้ามด่านได้ทั้งหมด
+  if (me && REQUIRE_MFA && !me.mfaEnabled && !ALLOW_WHILE_NO_MFA.has(route)) {
+    return json(res, 403, {
+      error: 'ต้องลงทะเบียนการยืนยันสองขั้นตอนก่อนจึงจะใช้งานได้',
+      code: 'mfa_setup',
+    });
   }
 
   // ---------------- auth ----------------
@@ -341,7 +367,7 @@ export default async function api(req, res, pathname) {
   if (parts[0] === 'health' && method === 'GET') {
     return json(res, 200, {
       ok: true, users: users.count(), uptime: Math.round(process.uptime()),
-      openRegister: OPEN_REGISTER,
+      openRegister: OPEN_REGISTER, requireMfa: REQUIRE_MFA,
     });
   }
 

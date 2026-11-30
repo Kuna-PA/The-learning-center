@@ -17,7 +17,14 @@ export async function startServer(env = {}) {
   const adminPass = 'admin-test-1234';
   const proc = spawn(process.execPath, ['server.js'], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(port), LC_DATA_DIR: dir, LC_ADMIN_PASSWORD: adminPass, ...env },
+    env: {
+      ...process.env, PORT: String(port), LC_DATA_DIR: dir, LC_ADMIN_PASSWORD: adminPass,
+      // ปิดการบังคับลงทะเบียน MFA ไว้เป็นค่าเริ่มต้นของ "การทดสอบ" เท่านั้น
+      // ไม่งั้นทุกเทสต์ที่ไม่เกี่ยวกับ MFA ต้องไปผูกแอป authenticator ก่อนจะทดสอบเรื่องของตัวเองได้
+      // เทสต์ที่อยากได้ค่าเริ่มต้นจริงของเซิร์ฟเวอร์ให้ส่ง { LC_REQUIRE_MFA: undefined } มา
+      LC_REQUIRE_MFA: '0',
+      ...env,
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';

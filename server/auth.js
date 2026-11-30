@@ -195,6 +195,9 @@ export function disableMfa(username, { password = null, byAdmin = false } = {}) 
   if (!row) return { ok: false, msg: 'ไม่พบผู้ใช้' };
   if (!byAdmin && !samePassword(password, row)) return { ok: false, msg: 'รหัสผ่านไม่ถูกต้อง' };
   users.setMfa(username, '', 0);
+  // ผู้ดูแลรีเซ็ตให้ = มือถือหายหรือบัญชีมีปัญหา จึงเตะที่ค้างล็อกอินอยู่ออกให้หมด
+  // (เจ้าตัวที่ปิดเองยังนั่งอยู่หน้าเครื่อง ไม่ต้องไล่ออกจากระบบ)
+  if (byAdmin) sessions.destroyUser(username);
   return { ok: true };
 }
 
@@ -282,7 +285,7 @@ export function currentUser(req) {
   if (row.disabled) return null;
   return {
     username: row.username, display: row.display, role: row.role,
-    mustChange: !!row.must_change, token: row.token,
+    mustChange: !!row.must_change, mfaEnabled: !!row.mfa_enabled, token: row.token,
   };
 }
 

@@ -12,7 +12,8 @@
     "test:watch": "node --test --watch \"test/*.test.js\"",
     "validate": "node scripts/validate-content.mjs",
     "backup": "node scripts/backup-db.mjs",
-    "reset-password": "node scripts/reset-password.mjs"
+    "reset-password": "node scripts/reset-password.mjs",
+    "reset-mfa": "node scripts/reset-mfa.mjs"
   },
   "engines": {
     "node": ">=22.5.0"
