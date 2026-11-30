@@ -374,3 +374,46 @@ test('สิ่งที่เพิ่งตั้งค่าไป ต้อ�
     assert.match(run(dev, 'mount'), /\/dev\/sdb1 on \/mnt\/data/);
   });
 });
+
+// ---------------- du / glob / sort -h ----------------
+test('du ไล่ดูได้จริง ไม่ใช่ตอบได้แค่ยอดรวมของโฟลเดอร์ที่ถามตรง ๆ', async (t) => {
+  const big = () => createDevice('linux', { apply: (st) => { st.dirSizes['/mnt/app'] = '29G'; st.dirSizes['/mnt/app/uploads'] = '24G'; } });
+
+  await t.test('-s กับ --max-depth ให้คนละภาพ', () => {
+    const dev = big();
+    const sum = run(dev, 'du -sh /mnt/app');
+    assert.equal(sum.split('\n').length, 1, '-s คือสรุปบรรทัดเดียว');
+    assert.match(sum, /29G\s+\/mnt\/app/);
+
+    const deep = run(dev, 'du -h --max-depth=1 /mnt/app');
+    assert.match(deep, /24G\s+\/mnt\/app\/uploads/, 'ต้องเห็นตัวการข้างในได้โดยไม่ต้องรู้ชื่อมาก่อน');
+    assert.notEqual(sum, deep);
+  });
+
+  await t.test('ขนาดของโฟลเดอร์แม่รวมลูกเข้าไปด้วย', () => {
+    const dev = createDevice('linux');
+    dev.exec('mkdir -p /tmp/a/b');
+    dev.exec('echo ' + 'x'.repeat(5000) + ' > /tmp/a/b/big.txt');
+    const o = run(dev, 'du -k /tmp/a');
+    assert.match(o, /\/tmp\/a\/b\b/);
+    const total = +o.split('\n').pop().trim().split(/\s+/)[0];
+    assert.ok(total >= 5, `โฟลเดอร์แม่ควรรวมขนาดไฟล์ลูก แต่ได้ ${total}K`);
+  });
+
+  await t.test('shell ขยาย * ให้ก่อนส่งเข้าคำสั่ง', () => {
+    const dev = big();
+    const o = run(dev, 'du -sh /mnt/app/*');
+    assert.match(o, /\/mnt\/app\/uploads/);
+    assert.doesNotMatch(o, /\*/, 'ถ้ายังมี * ติดอยู่ แปลว่าไม่ได้ขยายให้');
+    assert.match(run(dev, 'ls /etc/*.conf'), /resolv\.conf/);
+    // ไม่ตรงกับอะไรเลย ต้องส่งคำเดิมไป เหมือน bash ที่ไม่ได้เปิด nullglob
+    assert.match(run(dev, 'du -sh /nope/*'), /cannot access '\/nope\/\*'/);
+  });
+
+  await t.test('sort -h เรียงตามขนาดที่มีหน่วย', () => {
+    const dev = big();
+    const lines = run(dev, 'du -sh /mnt/app/* | sort -h').split('\n');
+    assert.match(lines[lines.length - 1], /24G/, 'ตัวใหญ่สุดต้องอยู่ท้ายสุด');
+    assert.match(lines[0], /4K/);
+  });
+});

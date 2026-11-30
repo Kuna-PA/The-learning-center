@@ -233,7 +233,10 @@ const BASE_LABS = [
     tasks: [
       { t: 'ตรวจพื้นที่ดิสก์ทั้งหมด', hint: 'df -h', check: (s, h) => said(h, /^(sudo\s+)?df/i) },
       { t: 'ตรวจว่า inode หมดด้วยหรือไม่ (ดิสก์ว่างแต่เขียนไม่ได้)', hint: 'df -i', check: (s, h) => said(h, /df\s+-i/i) },
-      { t: 'หาว่าโฟลเดอร์ไหนกินพื้นที่มากที่สุด', hint: 'du -sh /var/log', check: (s, h) => said(h, /^(sudo\s+)?du/i) },
+      // คำใบ้เดิมชี้ไปที่ /var/log ซึ่งไม่ใช่ตัวการของ lab นี้ด้วยซ้ำ (ตัวการคือ /mnt/app/uploads)
+      // และการบอกคำตอบตรง ๆ ทำให้ข้อนี้ไม่ได้ฝึกสิ่งที่ตั้งใจ คือไล่จาก df ว่า "ลูกไหนเต็ม"
+      // แล้วค่อย du ลงไปในลูกนั้นเพื่อหาว่า "อะไรข้างในกินที่"
+      { t: 'หาว่าโฟลเดอร์ไหนกินพื้นที่มากที่สุด', hint: 'du -sh /mnt/app/* | sort -h', check: (s, h) => said(h, /^(sudo\s+)?du/i) },
       { t: 'ดูโครงสร้างดิสก์เพื่อยืนยันว่ามี <code>/dev/sdb</code> จริง', hint: 'lsblk', check: (s, h) => said(h, /^(sudo\s+)?lsblk/i) },
       { t: 'ตรวจสถานะ volume group ปัจจุบัน', hint: 'sudo vgs', check: (s, h) => said(h, /^(sudo\s+)?vgs/i) },
       { t: 'เตรียมดิสก์ใหม่ให้เป็น physical volume', hint: 'sudo pvcreate /dev/sdb', check: s => s.lvm.pvs.includes('/dev/sdb') },

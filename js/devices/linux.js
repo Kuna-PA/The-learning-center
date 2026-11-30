@@ -549,6 +549,59 @@ export function createLinux(init = {}) {
   /** จุด mount ปัจจุบันของ device หนึ่ง ๆ — ใช้เติมคอลัมน์ MOUNTPOINTS ของ lsblk */
   const mountOf = (dev) => (st.mounts.find(m => m.dev === dev) || {}).mp || '';
 
+  /**
+   * ขนาดของไดเรกทอรีหนึ่ง ๆ เป็น KiB
+   *
+   * เดิม du ตอบได้ทีละหนึ่งบรรทัดจากตารางขนาดที่ตั้งไว้ล่วงหน้า แปลว่าโจทย์
+   * "หาว่าโฟลเดอร์ไหนกินพื้นที่มากที่สุด" ตอบได้ก็ต่อเมื่อรู้คำตอบอยู่แล้ว
+   * ซึ่งกลับหัวกลับหางกับสิ่งที่ Lab ต้องการฝึก คือการไล่หาเองจากบนลงล่าง
+   *
+   * ตอนนี้คิดจากไฟล์จริงในระบบไฟล์จำลอง แล้วให้ st.dirSizes เป็นค่าขั้นต่ำทับลงไป
+   * (lab ที่อยากให้ /var/log ใหญ่ผิดปกติ ก็ยังกำหนดได้เหมือนเดิม)
+   */
+  function duKiB(path) {
+    const n = node(path);
+    if (!n) return 0;
+    if (n.t === 'f') return Math.max(4, Math.ceil((n.content || '').length / 1024));
+    let total = 4;                                   // ตัวไดเรกทอรีเองกินหนึ่งบล็อก
+    for (const k of Object.keys(n.children)) total += duKiB(path.replace(/\/$/, '') + '/' + k);
+    return Math.max(total, toKiB(st.dirSizes[norm(path)] || 0));
+  }
+
+  /** du — รองรับ -s, -h, -a, --max-depth=N และหลายเป้าหมายพร้อมกัน */
+  function duCmd(args) {
+    const human = args.includes('-h') || args.includes('--human-readable') || /^-\w*h/.test(args.find(a => /^-\w+$/.test(a)) || '');
+    const summary = args.some(a => /^-\w*s/.test(a)) || args.includes('--summarize');
+    const all = args.some(a => /^-\w*a/.test(a)) || args.includes('--all');
+    const di = args.findIndex(a => a === '-d' || a === '--max-depth');
+    const dEq = args.find(a => a.startsWith('--max-depth='));
+    const maxDepth = summary ? 0
+      : di >= 0 ? parseInt(args[di + 1], 10)
+        : dEq ? parseInt(dEq.split('=')[1], 10) : Infinity;
+
+    const targets = args.filter((a, i) => !a.startsWith('-') && !(di >= 0 && i === di + 1));
+    const list = (targets.length ? targets : ['.']).map(norm);
+    const size = (kib) => (human ? humanKiB(kib) : String(kib));
+
+    const out = [];
+    for (const t of list) {
+      const n = node(t);
+      if (!n) { out.push(E(`du: cannot access '${t}': No such file or directory`)); continue; }
+      const walk = (path, depth) => {
+        const cur = node(path);
+        if (cur && cur.t === 'd' && depth < maxDepth) {
+          for (const k of Object.keys(cur.children).sort()) {
+            const child = path.replace(/\/$/, '') + '/' + k;
+            if (node(child).t === 'd' || all) walk(child, depth + 1);
+          }
+        }
+        out.push(`${lpad(size(duKiB(path)), 7)}\t${path}`);   // du พิมพ์ลูกก่อนแล้วค่อยพิมพ์ตัวเอง
+      };
+      walk(t, 0);
+    }
+    return out;
+  }
+
   function lsblkCmd() {
     const rows = [['NAME', 'MAJ:MIN', 'RM', 'SIZE', 'RO', 'TYPE', 'MOUNTPOINTS']];
     const vgs = allVgs(), lvs = allLvs();
@@ -1124,6 +1177,35 @@ export function createLinux(init = {}) {
     return out;
   }
 
+  /**
+   * ขยาย * และ ? ในชื่อไฟล์แบบที่ shell ทำให้ก่อนส่งถึงคำสั่ง
+   *
+   * ของจริง du -sh /var/log/* คือ shell หาไฟล์ให้ก่อน แล้วส่งรายชื่อจริงเข้า du
+   * ที่นี่ไม่เคยขยายให้ คำสั่งจึงได้สตริง "/var/log/*" ไปตรง ๆ แล้วตอบว่าไม่มีไฟล์นี้
+   * ทั้งที่เป็นรูปแบบที่คนพิมพ์กันทุกวัน
+   *
+   * ไม่เจอสักอันก็คืนคำเดิมไป เหมือน bash ที่ไม่ได้เปิด nullglob
+   */
+  function expandGlobs(tokens) {
+    const out = [];
+    for (const tok of tokens) {
+      if (!/[*?]/.test(tok) || tok.startsWith('-')) { out.push(tok); continue; }
+      const full = norm(tok);
+      const cut = full.lastIndexOf('/');
+      const dir = cut <= 0 ? '/' : full.slice(0, cut);
+      const pat = full.slice(cut + 1);
+      const parent = node(dir);
+      if (!parent || parent.t !== 'd' || /[*?]/.test(dir)) { out.push(tok); continue; }
+      const re = new RegExp('^' + pat.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]') + '$');
+      const hits = Object.keys(parent.children).filter(k => re.test(k) && !(k.startsWith('.') && !pat.startsWith('.'))).sort();
+      if (!hits.length) { out.push(tok); continue; }
+      // คืนรูปแบบเดิมที่ผู้ใช้พิมพ์ (relative ก็ยัง relative) เพื่อให้ผลลัพธ์อ่านแล้วตรงกับที่พิมพ์
+      const prefix = tok.slice(0, tok.lastIndexOf('/') + 1);
+      hits.forEach(k => out.push(prefix + k));
+    }
+    return out;
+  }
+
   function runOne(cmdline, stdin) {
     let redirect = null, append = false;
     let line = cmdline;
@@ -1133,7 +1215,7 @@ export function createLinux(init = {}) {
     let t = shTokens(line);
     if (!t.length) return [];
     let cmd = t[0];
-    let args = t.slice(1);
+    let args = expandGlobs(t.slice(1));
 
     // เรียกสคริปต์ด้วย path ตรง ๆ เช่น ./backup.sh หรือ /usr/local/bin/x.sh
     if (/^(\.\/|\/|~\/)/.test(cmd) && /\.sh$/.test(cmd)) {
@@ -1396,12 +1478,7 @@ export function createLinux(init = {}) {
       }
       case 'find': out = findCmd(args); break;
       case 'df': out = dfCmd(args); break;
-      case 'du': {
-        const target = norm(args.filter(a => !a.startsWith('-'))[0] || '.');
-        if (!node(target)) { out = [E(`du: cannot access '${target}': No such file or directory`)]; break; }
-        out = [`${lpad(st.dirSizes[target] || '148K', 6)}\t${target}`];
-        break;
-      }
+      case 'du': out = duCmd(args); break;
       case 'free': out = freeCmd(args); break;
       case 'lsblk': out = lsblkCmd(); break;
       case 'uptime': out = [' 09:41:33 up 3 days,  4:12,  1 user,  load average: 0.08, 0.12, 0.09']; break;
@@ -1512,8 +1589,18 @@ export function createLinux(init = {}) {
         const f = args.filter(a => !a.startsWith('-'));
         let src = f.length ? (node(f[0]) ? node(f[0]).content.replace(/\n$/, '').split('\n') : null) : stdin;
         if (!src) { out = [E(`sort: ${f[0] || ''}: No such file or directory`)]; break; }
-        src = [...src].sort((a, b) => args.includes('-n') || args.includes('-rn')
-          ? parseFloat(a) - parseFloat(b) : String(a).localeCompare(String(b)));
+        // -h = เรียงตามขนาดที่มีหน่วยต่อท้าย (2.1G ต้องมากกว่า 148K) ซึ่งเป็นคู่หูของ du -h
+        const flags = args.filter(a => a.startsWith('-')).join('');
+        const human = flags.includes('h');
+        const numeric = flags.includes('n');
+        const unit = (x) => {
+          const m = String(x).trim().match(/^([\d.]+)\s*([KMGT])?/i);
+          if (!m) return -Infinity;
+          const mul = { K: 1, M: 1024, G: 1024 ** 2, T: 1024 ** 3 }[(m[2] || 'K').toUpperCase()] || 1;
+          return parseFloat(m[1]) * mul;
+        };
+        src = [...src].sort((a, b) => (human ? unit(a) - unit(b)
+          : numeric ? parseFloat(a) - parseFloat(b) : String(a).localeCompare(String(b))));
         if (args.some(a => a.startsWith('-') && a.includes('r'))) src.reverse();
         out = src;
         break;

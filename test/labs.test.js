@@ -266,3 +266,29 @@ test('hasLines เทียบทีละบรรทัด ไม่ใช่�
   assert.equal(hasLines(undefined, /x/), false, 'ไม่มีไฟล์ต้องไม่พัง');
   assert.deepEqual(linesOf('  a  \n\n b \n'), ['a', 'b'], 'ตัดช่องว่างและบรรทัดว่างทิ้ง');
 });
+
+// ============================================================
+//  โจทย์แนว "หาว่าอะไรกินพื้นที่มากที่สุด" ต้องหาเจอได้จริงจากคำใบ้ของตัวเอง
+//  เดิมคำใบ้ชี้ชื่อโฟลเดอร์คำตอบไปเลย (บางข้อยังชี้ผิดโฟลเดอร์ด้วยซ้ำ)
+//  ซึ่งกลับหัวกลับหางกับสิ่งที่ข้อนั้นตั้งใจฝึก คือการไล่หาเอง
+// ============================================================
+test('ข้อที่ให้หาโฟลเดอร์ที่กินพื้นที่มากที่สุด ต้องมีตัวการให้เจอจริง', () => {
+  const asked = [];
+  for (const lab of labs) {
+    for (const task of lab.tasks) {
+      if (!/กินพื้นที่มากที่สุด/.test(task.t)) continue;
+      const dev = createDevice(lab.device, lab.init || {});
+      const out = hintCommands(task.hint).flatMap(c => dev.exec(c))
+        .map(l => (typeof l === 'string' ? l : l.s));
+      asked.push({ lab: lab.id, hint: task.hint, out });
+    }
+  }
+  assert.ok(asked.length, 'ไม่เจอข้อแนวนี้เลย — ถ้าถูกลบไปแล้วก็ลบเทสต์นี้ด้วย');
+  for (const a of asked) {
+    assert.ok(a.out.length >= 2,
+      `[${a.lab}] "${a.hint}" ได้ผลบรรทัดเดียว — เท่ากับบอกคำตอบไปเลย ไม่ได้ให้เปรียบเทียบอะไร`);
+    const sizes = a.out.map(l => String(l).trim().split(/\s+/)[0]);
+    assert.ok(sizes.some(x => /G$/.test(x)),
+      `[${a.lab}] "${a.hint}" ไม่มีรายการไหนใหญ่ระดับ G เลย — ไม่มีตัวการให้หาเจอ`);
+  }
+});

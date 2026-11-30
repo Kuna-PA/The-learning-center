@@ -101,12 +101,16 @@ export const SURVIVAL_LABS_2 = [
         root.used = 41300000; root.avail = 643040; root.iused = 348122;
         st.dirSizes['/var/log'] = '38G';
         st.dirSizes['/var'] = '39G';
+        // ตัวการต้องมีตัวตนอยู่จริงใน /var/log ไม่งั้นโจทย์ "หาว่าอันไหนกินที่มากที่สุด"
+        // จะหาไม่เจออะไรเลย เพราะรู้แค่ยอดรวมของทั้งโฟลเดอร์
+        // nginx คือที่ที่ debug logging ถูกเปิดค้างไว้ ตรงกับ logrotate ที่ให้ไปดูต่อในข้อถัดไป
+        st.dirSizes['/var/log/nginx'] = '36G';
       },
     },
     tasks: [
       { t: 'ตรวจพื้นที่ดิสก์ทั้งหมด', hint: 'df -h', check: (s, h) => said(h, /^(sudo\s+)?df\s+-h/i) },
       { t: 'ตรวจว่า inode หมดด้วยหรือไม่', hint: 'df -i', check: (s, h) => said(h, /df\s+-i/i) },
-      { t: 'หาว่าโฟลเดอร์ไหนกินพื้นที่มากที่สุดใน <code>/var/log</code>', hint: 'du -sh /var/log', check: (s, h) => said(h, /^(sudo\s+)?du/i) },
+      { t: 'หาว่าโฟลเดอร์ไหนกินพื้นที่มากที่สุดใน <code>/var/log</code>', hint: 'du -sh /var/log/* | sort -h', check: (s, h) => said(h, /^(sudo\s+)?du/i) },
       { t: 'ดูขนาดไฟล์ log แต่ละตัว', hint: 'ls -la /var/log', check: (s, h) => said(h, /ls\s+-l?a?l?a?\s+\/var\/log/i) },
       { t: 'ตรวจว่ามีการตั้ง logrotate ไว้หรือยัง', hint: 'ls -la /etc/logrotate.d', check: (s, h) => said(h, /logrotate/i) },
       { t: 'ดูเนื้อหา logrotate config ของ nginx', hint: 'cat /etc/logrotate.d/nginx', check: (s, h) => said(h, /cat\s+\/etc\/logrotate\.d/i) },
