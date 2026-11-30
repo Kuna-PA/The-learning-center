@@ -157,7 +157,9 @@ button{font-family:inherit}
    คุมให้โลโก้กว้างราว 38% ของฟอร์ม ซึ่งเป็นสัดส่วนที่หน้าล็อกอินทั่วไปใช้กัน */
 .login-card > *{width:100%;max-width:300px;margin-left:auto;margin-right:auto}
 .login-card .brand{border:0;padding:0 0 20px;justify-content:center;flex-direction:column;gap:0}
-.login-card h1{font-size:19px;margin:0 0 18px;text-align:center}
+/* ต้องเป็น auto ซ้ายขวา ไม่งั้นกฎนี้ไปลบ margin:auto ของ .login-card > * ทิ้ง
+   แล้วหัวเรื่องจะชิดซ้ายของกรอบ ไม่ตรงกับโลโก้และของอื่นที่วางกลางไว้ */
+.login-card h1{font-size:19px;margin:0 auto 18px;text-align:center}
 /* ซ่อนจากสายตาแต่ยังอยู่ให้โปรแกรมอ่านหน้าจอ — ใช้กับหัวข้อที่ซ้ำกับแท็บด้านล่าง */
 /* กุญแจ MFA — ต้องพิมพ์ตามให้ครบทุกตัว จึงต้องตัวโตและเว้นระยะชัด */
 .mfa-key{display:inline-block;margin:7px 0 2px;padding:10px 14px;border-radius:9px;
@@ -191,7 +193,9 @@ button{font-family:inherit}
    ปล่อยไว้ปุ่มยืนยันจะยาวพาดทั้งหน้าจนดูไม่ออกว่าเป็นปุ่มของช่องไหน */
 .mfa-confirm{margin:18px auto 0;max-width:430px;display:flex;flex-direction:column;align-items:center;gap:10px}
 .mfa-confirm label{font-size:12.4px;color:var(--txt-dim)}
-.mfa-confirm label b{color:var(--txt)}
+/* ฟอนต์ไทยที่ใช้ แยกน้ำหนัก 700 กับปกติด้วยตาแทบไม่ออกที่ขนาดเล็ก
+   จึงเพิ่มน้ำหนักและใส่สีเน้นด้วย ไม่งั้นคำว่า 'ตอนนี้' ที่ตั้งใจเน้นจะจมไปกับประโยค */
+.mfa-confirm label b{font-weight:800;color:var(--acc-hi)}
 .mfa-confirm input{width:196px;padding:11px 12px;text-align:center;
   font-family:var(--mono);font-size:18px;letter-spacing:6px;
   background:var(--bg-2);border:1px solid var(--line);color:var(--txt);border-radius:9px;outline:none}
@@ -211,12 +215,15 @@ button{font-family:inherit}
    แบ่งกรอบครึ่งต่อครึ่งแทนสัดส่วนเดิม เพื่อให้ QR กับขั้นตอนอยู่เคียงกันได้ในบรรทัดเดียว
    ถ้าปล่อยให้แผงขวาแคบเท่าหน้าล็อกอิน ทุกอย่างจะตกลงมาต่อกันจนการ์ดสูงเกินจอ */
 .login-shell.enroll{grid-template-columns:1fr 1fr}
+/* แผงซ้ายของหน้านี้กว้างครึ่งเดียว ป้ายขนาด 21px จึงตกสามบรรทัด
+   วัดแล้วข้อความเต็ม ๆ ที่ 16.5px กว้าง ~425px ยังอยู่ในกรอบ 488px ได้สบาย */
+.login-shell.enroll .hero-pill{font-size:clamp(11px,1.3vw,16.5px);white-space:nowrap;padding:9px 16px}
 .login-card.wide > *{max-width:430px}
 /* โลโก้เล็กลงบนหน้านี้ — ความสูงต้องเก็บไว้ให้ขั้นตอนที่ผู้ใช้ต้องทำตามจริง */
 .login-card.wide .brand{padding-bottom:12px}
 /* โลโก้เป็นแนวตั้ง (440x569) เตี้ยกว่านี้แล้วคำว่า ASD ACADEMY เล็กจนอ่านไม่ออก */
 .login-card.wide .brand-logo{max-height:108px}
-.login-card.wide h1{font-size:18px;margin-bottom:10px}
+.login-card.wide h1{font-size:18px;margin:0 auto 10px}
 .login-card.wide .sub{font-size:12.4px;line-height:1.7;margin-bottom:18px}
 @media (max-width:980px){ .login-shell.enroll{grid-template-columns:1fr} }
 
