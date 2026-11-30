@@ -44,7 +44,8 @@ const BASE_LABS = [
       { t: 'ตรวจสถานะของ service <code>nginx</code>', hint: 'systemctl status nginx', check: (s, h) => said(h, /systemctl\s+status\s+nginx/i) },
       { t: 'ดู log ของ nginx เพื่อหาสาเหตุ', hint: 'journalctl -u nginx', check: (s, h) => said(h, /journalctl\s+-u\s+nginx/i) },
       { t: 'ตรวจว่าพื้นที่ดิสก์เต็มหรือไม่ (สาเหตุยอดฮิต)', hint: 'df -h', check: (s, h) => said(h, /^(sudo\s+)?df/i) },
-      { t: 'ตรวจว่าพอร์ต 80 มีใครฟังอยู่ไหม', hint: 'ss -tulpn', check: (s, h) => said(h, /^(sudo\s+)?(ss|netstat)/i) },
+      // ต้องมี -l หรือ -a อย่างน้อยหนึ่งตัว ไม่งั้นคำสั่งนั้นไม่ได้ตอบคำถามว่า "มีใครฟังอยู่ไหม"
+      { t: 'ตรวจว่าพอร์ต 80 มีใครฟังอยู่ไหม', hint: 'ss -tulpn', check: (s, h) => said(h, /^(sudo\s+)?(ss|netstat)\s+(-\w*\s+)*-\w*[la]/i) },
       { t: 'กู้บริการ: เริ่ม nginx', hint: 'sudo systemctl start nginx', check: s => s.services.nginx.active },
       { t: 'ทดสอบว่าเว็บกลับมาแล้ว', hint: 'curl -I http://localhost', check: (s, h) => times(h, /^curl/i) >= 2 },
       { t: 'ป้องกันไม่ให้เกิดซ้ำหลังรีบูต: ตั้ง nginx ให้เริ่มอัตโนมัติ', hint: 'sudo systemctl enable nginx', check: s => s.services.nginx.enabled },

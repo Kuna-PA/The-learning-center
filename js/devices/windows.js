@@ -902,9 +902,11 @@ export function createWindows(init = {}) {
         `  1    1ms     0/ 100 =  0%   ${st.nics.Ethernet0.gw}`, '', 'Trace complete.'];
 
       case 'netstat': {
-        const f = args.join(' ').toLowerCase();
+        // รวมตัวอักษรหลัง - ทุกตัวเข้าด้วยกันก่อน ไม่งั้น "-ano" จะหา "-o" ไม่เจอ
+        // ซึ่งเป็นเหตุผลที่คอลัมน์ PID ไม่เคยโผล่เลยทั้งที่ Lab สั่ง netstat -ano ตรง ๆ
+        const f = (args.join(' ').toLowerCase().match(/-[a-z]+/g) || []).join('');
         const out = ['', 'Active Connections', '',
-          '  Proto  Local Address          Foreign Address        State' + (/-o/.test(f) ? '           PID' : '')];
+          '  Proto  Local Address          Foreign Address        State' + (f.includes('o') ? '           PID' : '')];
         const rows = [
           ['TCP', '0.0.0.0:135', '0.0.0.0:0', 'LISTENING', 812],
           ['TCP', '0.0.0.0:445', '0.0.0.0:0', 'LISTENING', 4],
@@ -914,8 +916,11 @@ export function createWindows(init = {}) {
         ];
         if (st.services.W3SVC.status === 'Running') rows.splice(2, 0, ['TCP', '0.0.0.0:80', '0.0.0.0:0', 'LISTENING', 4]);
         if (st.services.DHCPServer.status === 'Running') rows.push(['UDP', '0.0.0.0:67', '*:*', '', 812]);
-        rows.forEach(r => out.push(`  ${pad(r[0], 6)} ${pad(r[1], 22)} ${pad(r[2], 22)} ${pad(r[3], 15)}${/-o/.test(f) ? r[4] : ''}`));
-        if (/-b/.test(f)) out.push('', D('(-b แสดงชื่อ executable ที่เปิดพอร์ต — ต้องรันเป็น Administrator)'));
+        // ไม่ใส่ -a = เห็นเฉพาะการเชื่อมต่อที่คุยกันอยู่จริง ไม่เห็นพอร์ตที่แค่เปิดรอ
+        // นี่คือเหตุผลที่ทุกคู่มือเขียนว่า netstat -ano ไม่ใช่ netstat -no
+        const shown = f.includes('a') ? rows : rows.filter(r => r[3] === 'ESTABLISHED');
+        shown.forEach(r => out.push(`  ${pad(r[0], 6)} ${pad(r[1], 22)} ${pad(r[2], 22)} ${pad(r[3], 15)}${f.includes('o') ? r[4] : ''}`.trimEnd()));
+        if (f.includes('b')) out.push('', D('(-b แสดงชื่อ executable ที่เปิดพอร์ต — ต้องรันเป็น Administrator)'));
         out.push('');
         return out;
       }

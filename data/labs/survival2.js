@@ -217,7 +217,7 @@ export const SURVIVAL_LABS_2 = [
       { t: 'ตรวจว่าเว็บเซิร์ฟเวอร์ยังทำงานอยู่', hint: 'systemctl status nginx', check: (s, h) => said(h, /systemctl\s+status\s+nginx/i) },
       { t: 'ตรวจวันหมดอายุของ certificate', hint: 'openssl x509 -noout -dates', check: (s, h) => said(h, /openssl\s+x509/i) },
       { t: 'ตรวจ certificate ที่เสิร์ฟออกไปจริง', hint: 'openssl s_client -connect localhost:443', check: (s, h) => said(h, /openssl\s+s_client/i) },
-      { t: 'ตรวจว่าพอร์ต 443 เปิดฟังอยู่', hint: 'ss -tulpn', check: (s, h) => said(h, /^(sudo\s+)?(ss|netstat)/i) },
+      { t: 'ตรวจว่าพอร์ต 443 เปิดฟังอยู่', hint: 'ss -tulpn', check: (s, h) => said(h, /^(sudo\s+)?(ss|netstat)\s+(-\w*\s+)*-\w*[la]/i) },
       { t: 'ตรวจ config ของ nginx', hint: 'cat /etc/nginx/nginx.conf', check: (s, h) => said(h, /cat\s+\/etc\/nginx/i) },
       { t: 'ตรวจว่าเวลาเครื่องตรงหรือไม่ (cert ตรวจจากเวลา)', hint: 'timedatectl', check: (s, h) => said(h, /^timedatectl/i) },
       { t: 'ตั้ง timezone ให้ถูกต้อง', hint: 'sudo timedatectl set-timezone Asia/Bangkok', check: s => s.timezone === 'Asia/Bangkok' },

@@ -88,7 +88,9 @@ export default {
     brief: 'เวอร์ชัน Linux ของ Lab 4B — เพิ่มการสแกนวงด้วย nmap ซึ่งฝั่ง Windows ไม่มีมาให้ในตัว',
     device: 'linux',
     tasks: [
-      { t: 'ดูพอร์ตที่เครื่องเราเปิดฟังอยู่พร้อม process เจ้าของ', hint: 'ss -tulpn', check: (s, h) => said(h, /^(sudo\s+)?(ss|netstat)\s+-\w+/i) },
+      // ต้องมี -p จริง ๆ เพราะโจทย์ขอ "พร้อม process เจ้าของ" ซึ่งไม่มี -p ก็ไม่มีคอลัมน์นั้นให้ดู
+      // ยังยืดหยุ่นเรื่องลำดับและตัวอื่น: ss -tulpn, ss -plunt, netstat -tulpn ผ่านหมด
+      { t: 'ดูพอร์ตที่เครื่องเราเปิดฟังอยู่พร้อม process เจ้าของ', hint: 'ss -tulpn', check: (s, h) => said(h, /^(sudo\s+)?(ss|netstat)\s+(-\w*\s+)*-\w*p/i) },
       { t: 'ดูว่ามีการเชื่อมต่อ TCP ใดค้างอยู่บ้าง', hint: 'ss -tan', check: (s, h) => times(h, /^(sudo\s+)?(ss|netstat)\s/i) >= 2 },
       { t: 'สำรวจว่ามีเครื่องใดออนไลน์ในวง <code>192.168.10.0/24</code>', hint: 'nmap -sn 192.168.10.0/24', check: (s, h) => said(h, /nmap.*-sn/i) },
       { t: 'สแกนพอร์ตและเวอร์ชันบริการของเครื่องเป้าหมาย', hint: 'nmap -sV 192.168.10.20', check: (s, h) => said(h, /nmap.*-sV/i) },

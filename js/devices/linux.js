@@ -251,13 +251,20 @@ export function createLinux(init = {}) {
     if (n.t === 'f') return flags.includes('l') ? [`${modeStr(n)} 1 ${n.owner} ${n.group} ${lpad(n.content.length, 6)} Aug 21 09:41 ${t}`] : [t];
     let names = Object.keys(n.children).sort();
     if (!flags.includes('a')) names = names.filter(x => !x.startsWith('.'));
+    // -a ของจริงเห็น . กับ .. ด้วยเสมอ ซึ่งเป็นจุดที่ผู้เรียนใช้ดูว่าตัวเองอยู่ที่ไหน
+    else names = ['.', '..', ...names];
     if (!names.length) return [];
     if (flags.includes('l')) {
+      const self = { t: 'd', mode: '755', owner: 'root', group: 'root', children: {} };
+      const human = (b) => (b < 1024 ? String(b)
+        : b < 1024 ** 2 ? (b / 1024 < 10 ? (b / 1024).toFixed(1) : Math.round(b / 1024)) + 'K'
+          : (b / 1024 ** 2 < 10 ? (b / 1024 ** 2).toFixed(1) : Math.round(b / 1024 ** 2)) + 'M');
       const out = [`total ${names.length * 4}`];
       names.forEach(k => {
-        const c = n.children[k];
+        const c = k === '.' || k === '..' ? self : n.children[k];
         const size = c.t === 'd' ? 4096 : c.content.length;
-        out.push(`${modeStr(c)} ${c.t === 'd' ? 2 : 1} ${pad(c.owner, 8)} ${pad(c.group, 8)} ${lpad(size, 6)} Aug 21 09:41 ${c.t === 'd' ? H(k).s : k}`);
+        const sizeText = flags.includes('h') ? human(size) : String(size);
+        out.push(`${modeStr(c)} ${c.t === 'd' ? 2 : 1} ${pad(c.owner, 8)} ${pad(c.group, 8)} ${lpad(sizeText, 6)} Aug 21 09:41 ${c.t === 'd' ? H(k).s : k}`);
       });
       return out;
     }
@@ -527,17 +534,35 @@ export function createLinux(init = {}) {
       .join('').replace(/\s+$/, ''));
   }
 
-  function ps() {
-    const rows = [['1', 'root', 'systemd'], ['640', 'systemd+', '/lib/systemd/systemd-resolved'],
-    ['812', 'root', '/usr/sbin/cron -f'], ['1440', 'root', 'sshd: /usr/sbin/sshd -D'],
-    ['1466', 'student', '-bash'], ['1502', 'student', 'ps aux']];
-    const out = ['USER       PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND'];
-    rows.forEach(([pid, user, cmd]) =>
-      out.push(`${pad(user, 10)} ${lpad(pid, 3)}  0.0  0.4 ${lpad(16820, 6)} ${lpad(9280, 5)} ?        Ss   08:55   0:00 ${cmd}`));
-    Object.entries(st.services).filter(([, s]) => s.active && s.pid).forEach(([k, s]) => {
-      if (!rows.some(r => r[0] === String(s.pid))) out.push(`${pad('root', 10)} ${lpad(s.pid, 3)}  0.0  0.6 ${lpad(55240, 6)} ${lpad(12400, 5)} ?        Ss   08:55   0:00 /usr/sbin/${k}`);
+  /**
+   * ps — สามหน้าตาตาม flag เหมือนของจริง
+   *   ps        เห็นเฉพาะ process ของ shell ตัวเอง (คนมักแปลกใจว่าทำไมสั้นจัง)
+   *   ps -ef    คอลัมน์แบบ System V (UID PID PPID C STIME TTY TIME CMD)
+   *   ps aux    คอลัมน์แบบ BSD (มี %CPU %MEM)
+   * เดิมพิมพ์แบบไหนก็ได้ตาราง aux เหมือนกันหมด ซึ่งลบความต่างที่ต้องสอนทิ้งไป
+   */
+  function ps(args = []) {
+    const flags = args.join('');
+    const rows = [['1', 'root', '0', 'systemd'], ['640', 'systemd+', '1', '/lib/systemd/systemd-resolved'],
+    ['812', 'root', '1', '/usr/sbin/cron -f'], ['1440', 'root', '1', 'sshd: /usr/sbin/sshd -D'],
+    ['1466', 'student', '1440', '-bash'], ['1502', 'student', '1466', ('ps ' + args.join(' ')).trim()]];
+    Object.entries(st.services).filter(([, x]) => x.active && x.pid).forEach(([k, x]) => {
+      if (!rows.some(r => r[0] === String(x.pid))) rows.push([String(x.pid), 'root', '1', `/usr/sbin/${k}`]);
     });
-    return out;
+    rows.sort((a, b) => +a[0] - +b[0]);
+
+    if (!args.length) {
+      // ไม่ใส่ flag = เห็นแค่ของ terminal ตัวเอง
+      return ['    PID TTY          TIME CMD',
+        ...rows.filter(r => r[1] === 'student')
+          .map(r => `${lpad(r[0], 7)} pts/0    00:00:00 ${r[3].replace(/^-/, '')}`)];
+    }
+    if (/e/.test(flags) && /f/.test(flags)) {
+      return ['UID          PID    PPID  C STIME TTY          TIME CMD',
+        ...rows.map(r => `${pad(r[1], 10)} ${lpad(r[0], 6)} ${lpad(r[2], 7)}  0 08:55 ${r[1] === 'student' ? 'pts/0   ' : '?       '} 00:00:00 ${r[3]}`)];
+    }
+    return ['USER       PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND',
+      ...rows.map(r => `${pad(r[1], 10)} ${lpad(r[0], 4)}  0.0  ${r[2] === '0' ? '0.4' : '0.6'} ${lpad(16820, 6)} ${lpad(9280, 5)} ${r[1] === 'student' ? 'pts/0   ' : '?       '} Ss   08:55   0:00 ${r[3]}`)];
   }
 
   function useradd(args) {
@@ -636,7 +661,11 @@ export function createLinux(init = {}) {
     const a = args.map(x => x.toLowerCase());
     if (a[0] === 'status') {
       if (!st.ufw.active) return ['Status: inactive'];
-      const out = [OK('Status: active'), '', 'To                         Action      From', '--                         ------      ----'];
+      const out = [OK('Status: active')];
+      // verbose เพิ่มสองบรรทัดที่สำคัญกว่าตัวกฎเสียอีก — นโยบายตั้งต้นและการเก็บ log
+      if (a[1] === 'verbose') out.push('Logging: on (low)',
+        'Default: deny (incoming), allow (outgoing), disabled (routed)', 'New profiles: skip');
+      out.push('', 'To                         Action      From', '--                         ------      ----');
       st.ufw.rules.forEach(r => out.push(`${pad(r.to, 26)} ${pad(r.action.toUpperCase(), 11)} ${r.from}`));
       return out;
     }
@@ -648,6 +677,391 @@ export function createLinux(init = {}) {
     }
     if (a[0] === 'default') return [`Default ${a[1]} policy changed to '${a[1]}'`];
     return [E('ufw: unknown command')];
+  }
+
+  // ---------- ซ็อกเก็ต: แหล่งข้อมูลเดียวที่ ss กับ netstat ใช้ร่วมกัน ----------
+  /**
+   * รายการซ็อกเก็ตของเครื่องตามบริการที่เปิดอยู่จริงใน st.services
+   *
+   * เดิม ss กับ netstat พ่นข้อความตายตัวชุดเดียวกัน ใส่ flag อะไรไปก็ได้ผลเท่ากัน
+   * ผู้เรียนจึงเห็น ss -tuln, ss -tan, ss -tulpn ออกมาเหมือนกันหมด
+   * ทั้งที่ของจริงต่างกันทุกตัว และนั่นคือสิ่งที่ Lab ตั้งใจจะสอน
+   */
+  function sockets() {
+    const ip = st.ifaces.ens33?.ip || '192.168.10.20';
+    const list = [];
+    const add = (o) => list.push({ rq: 0, sq: 0, pport: '*', ...o });
+
+    if (st.services.sshd.active) {
+      const pid = st.services.sshd.pid;
+      add({ netid: 'tcp', v: 4, state: 'LISTEN', sq: 128, lip: '0.0.0.0', lport: 22, pip: '0.0.0.0', pid, prog: 'sshd', fd: 3 });
+      add({ netid: 'tcp', v: 6, state: 'LISTEN', sq: 128, lip: '::', lport: 22, pip: '::', pid, prog: 'sshd', fd: 4 });
+      // เซสชันที่ผู้เรียนกำลังนั่งอยู่ — ตรงกับ banner "Last login ... from 192.168.10.55"
+      add({ netid: 'tcp', v: 4, state: 'ESTAB', lip: ip, lport: 22, pip: '192.168.10.55', pport: 54021, pid, prog: 'sshd', fd: 5 });
+    }
+    if (st.services.nginx.active) {
+      const pid = st.services.nginx.pid;
+      add({ netid: 'tcp', v: 4, state: 'LISTEN', sq: 511, lip: '0.0.0.0', lport: 80, pip: '0.0.0.0', pid, prog: 'nginx', fd: 6 });
+      add({ netid: 'tcp', v: 6, state: 'LISTEN', sq: 511, lip: '::', lport: 80, pip: '::', pid, prog: 'nginx', fd: 7 });
+    }
+    if (st.services['systemd-resolved'].active) {
+      const pid = st.services['systemd-resolved'].pid;
+      add({ netid: 'udp', v: 4, state: 'UNCONN', lip: '127.0.0.53', lport: 53, pip: '0.0.0.0', pid, prog: 'systemd-resolve', fd: 12 });
+      add({ netid: 'tcp', v: 4, state: 'LISTEN', sq: 4096, lip: '127.0.0.53', lport: 53, pip: '0.0.0.0', pid, prog: 'systemd-resolve', fd: 13 });
+    }
+    if (st.services.chronyd.active) {
+      const pid = st.services.chronyd.pid;
+      add({ netid: 'udp', v: 4, state: 'UNCONN', lip: '127.0.0.1', lport: 323, pip: '0.0.0.0', pid, prog: 'chronyd', fd: 5 });
+      add({ netid: 'udp', v: 6, state: 'UNCONN', lip: '::1', lport: 323, pip: '::', pid, prog: 'chronyd', fd: 6 });
+    }
+    return list;
+  }
+
+  /**
+   * free — ตัวเลขชุดเดียวกัน แต่หน่วยเปลี่ยนตาม flag
+   * ค่าเริ่มต้นของจริงคือ KiB ล้วน ๆ ซึ่งเป็นเหตุผลที่ทุกคนติดนิสัยพิมพ์ -h
+   */
+  function freeCmd(args) {
+    const f = args.join('');
+    const KiB = { total: 4005672, used: 831488, free: 1996148, shared: 12544, cache: 1178036, avail: 2936124 };
+    const SW = { total: 2097148, used: 0, free: 2097148 };
+    const h = (k) => (k === 0 ? '0B' : k >= 1024 ** 2 ? (k / 1024 ** 2).toFixed(1) + 'Gi' : Math.round(k / 1024) + 'Mi');
+    const m = (k) => String(Math.round(k / 1024));
+    const fmt = f.includes('h') ? h : f.includes('m') ? m : (k) => String(k);
+    const row = (name, v) => name + v.map(x => lpad(fmt(x), 12)).join('');
+    return ['              ' + ['total', 'used', 'free', 'shared', 'buff/cache', 'available'].map(x => lpad(x, 12)).join(''),
+      row(pad('Mem:', 14), [KiB.total, KiB.used, KiB.free, KiB.shared, KiB.cache, KiB.avail]),
+      row(pad('Swap:', 14), [SW.total, SW.used, SW.free])];
+  }
+
+  /** ชื่อบริการตามพอร์ต — ใช้ตอนไม่ได้สั่ง -n (ของจริงจะแปลงให้) */
+  const PORT_NAME = { 22: 'ssh', 25: 'smtp', 53: 'domain', 80: 'http', 123: 'ntp', 443: 'https', 3306: 'mysql', 8080: 'http-alt' };
+  const portText = (port, numeric) => (numeric || port === '*' ? String(port) : (PORT_NAME[port] || String(port)));
+
+  /**
+   * แยก flag ของ ss / netstat — รองรับทั้งแบบรวมกลุ่ม (-tulpn) และแบบยาว (--listening)
+   * คืนฟังก์ชัน has(ตัวอักษรสั้น, ชื่อยาว) ไว้ถามทีละตัว
+   */
+  function flagReader(args) {
+    const long = args.filter(a => a.startsWith('--')).map(a => a.slice(2).toLowerCase());
+    const short = args.filter(a => /^-[a-zA-Z0-9]+$/.test(a)).join('');
+    return (ch, name) => short.includes(ch) || (!!name && long.includes(name));
+  }
+
+  /** กรองซ็อกเก็ตตาม flag ที่สั่งมา — ใช้ร่วมกันทั้ง ss และ netstat */
+  function filterSockets(has) {
+    const tcp = has('t', 'tcp'), udp = has('u', 'udp');
+    const listening = has('l', 'listening'), all = has('a', 'all');
+    const only4 = has('4', 'ipv4'), only6 = has('6', 'ipv6');
+    return sockets().filter((k) => {
+      if (tcp !== udp && k.netid !== (tcp ? 'tcp' : 'udp')) return false;
+      if (only4 !== only6 && k.v !== (only4 ? 4 : 6)) return false;
+      const isListen = k.state === 'LISTEN' || k.state === 'UNCONN';
+      // ไม่ใส่ -l และไม่ใส่ -a = เห็นเฉพาะที่เชื่อมต่ออยู่จริง ซึ่งเป็นค่าเริ่มต้นของทั้งคู่
+      if (!all && listening !== isListen) return false;
+      return true;
+    });
+  }
+
+  /** ss — จัดคอลัมน์แบบ iproute2 */
+  function ssCmd(args) {
+    const has = flagReader(args);
+    const numeric = has('n', 'numeric'), proc = has('p', 'processes');
+    const tcp = has('t', 'tcp'), udp = has('u', 'udp');
+    // ของจริงตัดคอลัมน์ Netid ทิ้งเมื่อเลือกโปรโตคอลเดียว เพราะรู้อยู่แล้วว่าเป็นอะไร
+    const showNetid = tcp === udp;
+    const addr = (ipv, ip, port) => `${ipv === 6 ? `[${ip}]` : ip}:${portText(port, numeric)}`;
+    const row = (c) => [showNetid ? pad(c[0], 6) : null, pad(c[1], 7), lpad(c[2], 6), lpad(c[3], 6),
+      ' ' + pad(c[4], 22), pad(c[5], 22), c[6]].filter(x => x !== null).join(' ').trimEnd();
+
+    const out = [H(row(['Netid', 'State', 'Recv-Q', 'Send-Q', 'Local Address:Port', 'Peer Address:Port', 'Process']))];
+    for (const k of filterSockets(has)) {
+      out.push(row([k.netid, k.state, k.rq, k.sq, addr(k.v, k.lip, k.lport), addr(k.v, k.pip, k.pport),
+        proc ? `users:(("${k.prog}",pid=${k.pid},fd=${k.fd}))` : '']));
+    }
+    return out;
+  }
+
+  // ---------- DNS จำลอง ----------
+  /**
+   * โซนของโดเมนที่ Lab ใช้ — ตอบตาม "ชนิดเรคคอร์ด" ที่ถามจริง
+   *
+   * เดิม dig ตอบ A record เสมอ ไม่ว่าจะสั่ง dig MX หรือ dig AAAA ก็ได้บรรทัดเดิม
+   * ซึ่งขัดกับโจทย์ของ Lab ที่ให้ "ถาม MX เพื่อดูว่าเมลไปที่ไหน" โดยตรง
+   */
+  const ZONES = {
+    'example.com': {
+      A: ['93.184.216.34'],
+      AAAA: ['2606:2800:220:1:248:1893:25c8:1946'],
+      MX: ['10 mail1.example.com.', '20 mail2.example.com.'],
+      NS: ['a.iana-servers.net.', 'b.iana-servers.net.'],
+      TXT: ['"v=spf1 -all"'],
+      SOA: ['ns.icann.org. noc.dns.icann.org. 2026083101 7200 3600 1209600 3600'],
+    },
+    'example.co.th': {
+      A: ['203.150.20.10'],
+      AAAA: ['2403:6200:88a0::10'],
+      MX: ['10 mail.example.co.th.'],
+      NS: ['ns1.example.co.th.', 'ns2.example.co.th.'],
+      TXT: ['"v=spf1 include:_spf.example.co.th ~all"'],
+      SOA: ['ns1.example.co.th. hostmaster.example.co.th. 2026083101 7200 3600 1209600 3600'],
+    },
+  };
+
+  /** เรคคอร์ดของชื่อ+ชนิดที่ถาม — ชื่อที่ไม่รู้จักถือว่าไม่มีในโลกนี้ (NXDOMAIN) */
+  function dnsLookup(name, type) {
+    const n = String(name).replace(/\.$/, '').toLowerCase();
+    const t = String(type).toUpperCase();
+    const zone = ZONES[n];
+    // www.<โดเมน> เป็น CNAME ชี้กลับโดเมนหลัก เหมือนที่เว็บจริงส่วนใหญ่ตั้งกัน
+    const base = n.startsWith('www.') ? ZONES[n.slice(4)] : null;
+    if (base && (t === 'A' || t === 'AAAA' || t === 'CNAME')) {
+      const apex = n.slice(4);
+      return t === 'CNAME' ? { ok: true, ttl: 300, data: [`${apex}.`] }
+        : { ok: true, ttl: 300, cname: `${apex}.`, data: base[t] || [] };
+    }
+    if (!zone && !base) return { ok: false };
+    const z = zone || base;
+    return { ok: true, ttl: t === 'SOA' ? 3600 : 300, data: z[t] || [] };
+  }
+
+  const DIG_TYPES = ['a', 'aaaa', 'mx', 'ns', 'txt', 'cname', 'soa', 'ptr', 'srv', 'any'];
+
+  /** dig — เคารพทั้งชนิดเรคคอร์ด, @server และ +short */
+  function digCmd(args) {
+    const at = args.find(a => a.startsWith('@'));
+    const server = at ? at.slice(1) : '127.0.0.53';
+    const plus = args.filter(a => a.startsWith('+')).map(a => a.slice(1).toLowerCase());
+    const ti = args.findIndex(a => a === '-t');
+    const rest = args.filter(a => !a.startsWith('-') && !a.startsWith('@') && !a.startsWith('+'));
+
+    let type = 'A', name = null;
+    for (const r of rest) {
+      if (DIG_TYPES.includes(r.toLowerCase())) type = r.toUpperCase();
+      else if (!name) name = r;
+    }
+    if (ti >= 0 && args[ti + 1]) type = args[ti + 1].toUpperCase();
+    if (!name) return [E(';; ต้องระบุชื่อโดเมน เช่น dig example.com MX')];
+
+    const r = dnsLookup(name, type);
+    const short = plus.includes('short');
+    const answers = r.ok ? r.data : [];
+
+    if (short) return answers.length ? answers : [D('(ไม่มีเรคคอร์ดชนิดนี้)')];
+
+    const out = [D(`; <<>> DiG 9.18.18 <<>> ${at ? at + ' ' : ''}${name}${type === 'A' ? '' : ' ' + type}`),
+      D(';; global options: +cmd'),
+      D(';; Got answer:'),
+      D(`;; ->>HEADER<<- opcode: QUERY, status: ${r.ok ? 'NOERROR' : 'NXDOMAIN'}, id: 41107`),
+      '',
+      ';; QUESTION SECTION:', `;${name}.\t\t\tIN\t${type}`, ''];
+
+    if (!r.ok) out.push(D(';; ไม่มีโดเมนนี้ในระบบ DNS'));
+    else if (!answers.length) out.push(D(`;; ไม่มีเรคคอร์ดชนิด ${type} ของ ${name}`));
+    else {
+      out.push(H(';; ANSWER SECTION:'));
+      if (r.cname) out.push(`${name}.\t\t${r.ttl}\tIN\tCNAME\t${r.cname}`);
+      answers.forEach(a => out.push(`${r.cname ? r.cname.replace(/\.$/, '') : name}.\t\t${r.ttl}\tIN\t${type}\t${a}`));
+    }
+    out.push('', D(`;; Query time: ${at ? 24 : 12} msec`), D(`;; SERVER: ${server}#53(${server}) (UDP)`),
+      D(`;; MSG SIZE  rcvd: ${60 + answers.join('').length}`));
+    return out;
+  }
+
+  /** nslookup — หน้าตาคนละแบบกับ dig แต่ถามเรื่องเดียวกัน */
+  function nslookupCmd(args) {
+    const ti = args.findIndex(a => /^-(type|querytype|q)=?/.test(a));
+    let type = 'A';
+    const flat = args.find(a => /^-(type|querytype|q)=/.test(a));
+    if (flat) type = flat.split('=')[1].toUpperCase();
+    else if (ti >= 0 && args[ti + 1]) type = args[ti + 1].toUpperCase();
+    const rest = args.filter(a => !a.startsWith('-'));
+    const name = rest[0];
+    const server = rest[1] || '127.0.0.53';
+    if (!name) return [E('nslookup: ต้องระบุชื่อโดเมน เช่น nslookup example.com')];
+
+    const r = dnsLookup(name, type);
+    const out = [`Server:\t\t${server}`, `Address:\t${server}#53`, ''];
+    if (!r.ok) return out.concat([D('** server can\'t find ' + name + ': NXDOMAIN')]);
+    if (!r.data.length) return out.concat([D(`*** ไม่มีเรคคอร์ดชนิด ${type} ของ ${name}`)]);
+    out.push(D('Non-authoritative answer:'));
+    if (r.cname) out.push(`${name}\tcanonical name = ${r.cname}`);
+    for (const d of r.data) {
+      if (type === 'A') out.push(`Name:\t${name}`, `Address: ${d}`);
+      else if (type === 'AAAA') out.push(`Name:\t${name}`, `Address: ${d}`);
+      else if (type === 'MX') out.push(`${name}\tmail exchanger = ${d.replace(' ', ' ')}`);
+      else if (type === 'NS') out.push(`${name}\tnameserver = ${d}`);
+      else if (type === 'TXT') out.push(`${name}\ttext = ${d}`);
+      else out.push(`${name}\t${type} = ${d}`);
+    }
+    return out;
+  }
+
+  /** host — บรรทัดเดียวจบ เหมาะกับการเช็คเร็ว ๆ */
+  function hostCmd(args) {
+    const ti = args.indexOf('-t');
+    const type = ti >= 0 && args[ti + 1] ? args[ti + 1].toUpperCase() : 'A';
+    const name = args.filter(a => !a.startsWith('-'))[ti >= 0 ? 1 : 0];
+    if (!name) return [E('host: ต้องระบุชื่อโดเมน เช่น host example.com')];
+    const r = dnsLookup(name, type);
+    if (!r.ok) return [D(`Host ${name} not found: 3(NXDOMAIN)`)];
+    if (!r.data.length) return [D(`${name} has no ${type} record`)];
+    const label = { A: 'has address', AAAA: 'has IPv6 address', MX: 'mail is handled by',
+      NS: 'name server', TXT: 'descriptive text', CNAME: 'is an alias for' }[type] || `${type} record`;
+    const out = [];
+    if (r.cname) out.push(`${name} is an alias for ${r.cname}`);
+    r.data.forEach(d => out.push(`${r.cname ? r.cname.replace(/\.$/, '') : name} ${label} ${d}`));
+    return out;
+  }
+
+  // ---------- เครื่องอื่นในวง: ใช้ร่วมกันระหว่าง nmap กับ curl ----------
+  /**
+   * เครื่องที่มีอยู่จริงในวงของ Lab — อิงข้อมูลที่โผล่ในที่อื่นของ emulator อยู่แล้ว
+   * (.55 คือเครื่องที่ ssh เข้ามาตาม banner · .60 คือ client ใน access.log ของ nginx)
+   * เพื่อให้ nmap -sn เห็นภาพเดียวกับ log และ tcpdump ไม่ใช่ตัวเลขลอย ๆ
+   */
+  function netHosts() {
+    const ip = st.ifaces.ens33?.ip || '192.168.10.20';
+    // พอร์ตของเครื่องเราเอง = ที่ฟังอยู่จริง และต้องไม่ใช่ที่ผูกกับ loopback
+    // เพราะมองจากเครื่องอื่นในวงจะไม่เห็นพอร์ตที่ bind 127.0.0.x
+    const SELF_VER = { 22: 'OpenSSH 8.9p1 Ubuntu 3ubuntu0.4', 80: 'nginx 1.24.0' };
+    const mine = sockets()
+      .filter(k => k.netid === 'tcp' && k.v === 4 && k.state === 'LISTEN' && !k.lip.startsWith('127.'))
+      .map(k => [k.lport, PORT_NAME[k.lport] || 'unknown', SELF_VER[k.lport] || '']);
+    return [
+      { ip: st.gateway, name: '_gateway', ports: [[22, 'ssh', 'Dropbear sshd 2022.82'], [80, 'http', 'lighttpd 1.4.59'], [443, 'https', 'lighttpd 1.4.59']] },
+      { ip, name: 'srv01', self: true, ports: mine },
+      { ip: '192.168.10.55', name: 'admin-pc', ports: [[135, 'msrpc', 'Microsoft Windows RPC'], [445, 'microsoft-ds', 'Windows 10 microsoft-ds']] },
+      { ip: '192.168.10.60', name: 'client60', ports: [[22, 'ssh', 'OpenSSH 8.9p1 Ubuntu 3ubuntu0.4']] },
+    ];
+  }
+
+  /** nmap — เคารพ -sn (สำรวจว่าใครออนไลน์) / -sV (ถามเวอร์ชัน) / -p (เลือกพอร์ต) */
+  function nmapCmd(args) {
+    const has = flagReader(args);
+    const sweep = args.some(a => /^-sn$/i.test(a) || /^-sP$/i.test(a));
+    const ver = args.some(a => /^-s[VA]$/i.test(a) || a === '-A');
+    const osDetect = args.some(a => a === '-O' || a === '-A');
+    const pi = args.findIndex(a => a === '-p' || /^-p./.test(a));
+    const pArg = pi >= 0 ? (args[pi] === '-p' ? args[pi + 1] : args[pi].slice(2)) : null;
+    const wanted = pArg && pArg !== '-' ? pArg.split(',').map(x => parseInt(x, 10)).filter(Boolean) : null;
+    const target = args.find(a => !a.startsWith('-') && a !== pArg);
+    if (!target) return [E('Nmap: ต้องระบุเป้าหมาย เช่น nmap 192.168.10.0/24')];
+
+    const all = netHosts();
+    let scope = [], total = 1;
+    const cidr = target.match(/^(\d+\.\d+\.\d+)\.\d+\/(\d+)$/);
+    if (cidr && +cidr[2] <= 24) {
+      scope = all.filter(h => h.ip && h.ip.startsWith(cidr[1] + '.'));
+      total = 2 ** (32 - +cidr[2]);
+    } else {
+      // ชื่อโดเมนต้องถาม DNS ก่อน เหมือน nmap ของจริง
+      const byName = /^[a-z]/i.test(target) ? (dnsLookup(target, 'A').data || [])[0] : target;
+      const ipTarget = target === 'localhost' ? '127.0.0.1' : byName;
+      const found = all.find(h => h.ip === ipTarget);
+      const myNet = (st.ifaces.ens33?.ip || '').split('.').slice(0, 3).join('.');
+      if (found) scope = [{ ...found, shown: target }];
+      // IP ในวงเดียวกันที่ไม่มีเครื่องอยู่จริง ต้องเงียบ ไม่ใช่ตอบว่าเปิดเว็บอยู่
+      else if (ipTarget && ipTarget.startsWith(myNet + '.')) scope = [];
+      else if (ipTarget) scope = [{ ip: ipTarget, shown: target, name: '', external: true,
+        ports: [[80, 'http', 'nginx'], [443, 'https', 'nginx']] }];
+      else return [D(`Failed to resolve "${target}".`), 'WARNING: No targets were specified, so 0 hosts scanned.'];
+    }
+
+    const out = [D('Starting Nmap 7.94 ( https://nmap.org ) at 2026-08-21 09:41 +07')];
+    if (!scope.length) {
+      out.push('', D('Note: Host seems down. If it is really up, but blocking our ping probes, try -Pn'));
+      out.push(D(`Nmap done: ${total} IP address${total > 1 ? 'es' : ''} (0 hosts up) scanned in 2.05 seconds`));
+      return out;
+    }
+
+    for (const h of scope) {
+      const label = h.shown && h.shown !== h.ip ? `${h.shown} (${h.ip})` : (h.name && !h.self ? `${h.name} (${h.ip})` : h.ip);
+      out.push(H(`Nmap scan report for ${label}`));
+      out.push(h.self ? 'Host is up.' : `Host is up (0.000${40 + (parseInt(h.ip.split('.')[3], 10) % 50)}s latency).`);
+      if (sweep) { out.push(''); continue; }
+
+      const open = (h.ports || []).filter(pp => !wanted || wanted.includes(pp[0]));
+      // พอร์ตที่สั่งสแกนเองแต่ไม่ได้เปิด ต้องรายงานว่า closed ให้เห็นกับตา
+      // ไม่ใช่เงียบหายไป เพราะ "ปิดอยู่" คือคำตอบที่ผู้เรียนกำลังตามหา
+      const closed = (wanted || []).filter(x => !open.some(pp => pp[0] === x))
+        .map(x => [x, PORT_NAME[x] || 'unknown', '', true]);
+      const ports = [...open, ...closed].sort((a, b) => a[0] - b[0]);
+      out.push('');
+      if (!ports.length) {
+        out.push(D(`All 1000 scanned ports on ${h.ip} are in ignored states.`));
+      } else {
+        out.push(H(`PORT     STATE  SERVICE${ver ? '      VERSION' : ''}`));
+        ports.forEach(([pt, sv, vr, shut]) => out.push(
+          `${pad(pt + '/tcp', 8)} ${shut ? 'closed' : 'open  '} ${ver ? pad(sv, 12) + ' ' + vr : sv}`.trimEnd()));
+      }
+      if (osDetect) out.push('', h.self || h.name === 'client60' ? 'OS details: Linux 5.15 - 5.19'
+        : h.name === 'admin-pc' ? 'OS details: Microsoft Windows 10 1909 - 21H1' : 'OS details: Linux 4.x (embedded)');
+      out.push('');
+    }
+    const up = scope.length;
+    out.push(D(`Nmap done: ${total} IP address${total > 1 ? 'es' : ''} (${up} host${up > 1 ? 's' : ''} up) scanned in ${(1.2 + up * 0.4).toFixed(2)} seconds`));
+    return out;
+  }
+
+  /** curl — ดูปลายทางจริงจาก URL ไม่ใช่ตอบ 200 ให้ทุกอย่าง */
+  function curlCmd(args) {
+    const url = args.filter(a => !a.startsWith('-'))[0];
+    if (!url) return [E("curl: try 'curl --help' for more information")];
+    const headOnly = args.includes('-I') || args.includes('--head');
+    const m = String(url).match(/^(?:(https?):\/\/)?([^/:]+)(?::(\d+))?(\/\S*)?$/i);
+    if (!m) return [E(`curl: (3) URL rejected: ${url}`)];
+    const [, scheme0, hostRaw, portRaw, path] = m;
+    const scheme = (scheme0 || 'http').toLowerCase();
+    const port = portRaw ? +portRaw : (scheme === 'https' ? 443 : 80);
+    const host = hostRaw.toLowerCase();
+
+    const localIps = ['127.0.0.1', 'localhost', ...Object.values(st.ifaces).map(i => i.ip)];
+    if (localIps.includes(host)) {
+      if (!st.services.nginx.active) {
+        return [D(`*   Trying ${host === 'localhost' ? '127.0.0.1' : host}:${port}...`),
+          E(`curl: (7) Failed to connect to ${host} port ${port}: Connection refused`)];
+      }
+      return headOnly
+        ? [H('HTTP/1.1 200 OK'), 'Server: nginx/1.24.0', 'Content-Type: text/html', 'Content-Length: 21', '']
+        : ['<h1>It works!</h1>'];
+    }
+
+    // โดเมนข้างนอกต้องแปลงชื่อให้ได้ก่อน ไม่งั้น curl ตายตั้งแต่ขั้น DNS
+    const ipv4 = /^\d+\.\d+\.\d+\.\d+$/.test(host) ? host : (dnsLookup(host, 'A').data || [])[0];
+    if (!ipv4) return [E(`curl: (6) Could not resolve host: ${host}`)];
+
+    const h2 = scheme === 'https';
+    const head = h2
+      ? [H('HTTP/2 200'), 'content-type: text/html; charset=UTF-8', 'server: ECAcc (dcb/7F3B)',
+        'cache-control: max-age=604800', 'content-length: 1256', '']
+      : [H('HTTP/1.1 200 OK'), 'Content-Type: text/html; charset=UTF-8', 'Server: ECAcc (dcb/7F3B)',
+        'Content-Length: 1256', ''];
+    if (headOnly) return head;
+    return ['<!doctype html>', '<html>', '<head><title>Example Domain</title></head>',
+      '<body>', `<h1>Example Domain</h1>`,
+      `<p>${path && path !== '/' ? 'หน้านี้คือ ' + path + ' ของ ' : ''}${host} (${ipv4})</p>`,
+      '</body>', '</html>'];
+  }
+
+  /** netstat — คนละหน้าตากับ ss ทั้งหัวตารางและลำดับคอลัมน์ */
+  function netstatCmd(args) {
+    const has = flagReader(args);
+    const numeric = has('n', 'numeric'), proc = has('p', 'program');
+    const listening = has('l', 'listening'), all = has('a', 'all');
+    const title = all ? '(servers and established)' : listening ? '(only servers)' : '(w/o servers)';
+    const addr = (ipv, ip, port) => `${ip}:${portText(port, numeric)}`;
+    const row = (c) => [pad(c[0], 5), lpad(c[1], 6), lpad(c[2], 6), ' ' + pad(c[3], 23), pad(c[4], 23), pad(c[5], 11), c[6]]
+      .join(' ').trimEnd();
+
+    const out = [`Active Internet connections ${title}`,
+      H(row(['Proto', 'Recv-Q', 'Send-Q', 'Local Address', 'Foreign Address', 'State', proc ? 'PID/Program name' : '']))];
+    for (const k of filterSockets(has)) {
+      out.push(row([k.netid + (k.v === 6 ? '6' : ''), k.rq, k.sq,
+        addr(k.v, k.lip, k.lport), addr(k.v, k.pip, k.pport),
+        k.netid === 'udp' ? '' : (k.state === 'ESTAB' ? 'ESTABLISHED' : k.state), proc ? `${k.pid}/${k.prog}` : '']));
+    }
+    return out;
   }
 
   // ---------- dispatcher ----------
@@ -920,13 +1334,11 @@ export function createLinux(init = {}) {
         out = [`${lpad(st.dirSizes[target] || '148K', 6)}\t${target}`];
         break;
       }
-      case 'free': out = ['               total        used        free      shared  buff/cache   available',
-        'Mem:            3.8Gi       812Mi       1.9Gi        12Mi       1.1Gi       2.8Gi',
-        'Swap:           2.0Gi          0B       2.0Gi']; break;
+      case 'free': out = freeCmd(args); break;
       case 'lsblk': out = lsblkCmd(); break;
       case 'uptime': out = [' 09:41:33 up 3 days,  4:12,  1 user,  load average: 0.08, 0.12, 0.09']; break;
       case 'date': out = ['Fri Aug 21 09:41:33 +07 2026']; break;
-      case 'ps': out = ps(); break;
+      case 'ps': out = ps(args); break;
       case 'top': out = [D('(top เป็น interactive — lab นี้ใช้ ps aux แทน)')]; break;
       case 'kill': out = []; break;
       case 'systemctl': out = systemctl(args); break;
@@ -936,6 +1348,10 @@ export function createLinux(init = {}) {
         out = args.includes('-u') ? [`-- Logs begin at Fri 2026-08-21 08:55:12 +07 --`,
           `Aug 21 08:55:12 ${st.hostname} systemd[1]: Started ${args[args.indexOf('-u') + 1]}.`]
           : n.content.replace(/\n$/, '').split('\n');
+        // -n N = เอาเฉพาะ N บรรทัดท้าย ซึ่งเป็นวิธีดู log ที่ใช้บ่อยที่สุด
+        const ni = args.findIndex(a => a === '-n' || a === '--lines');
+        const lim = ni >= 0 ? parseInt(args[ni + 1], 10) : NaN;
+        if (lim > 0 && out.length > lim) out = out.slice(-lim);
         break;
       }
       case 'ip': out = ipCmd(args); break;
@@ -972,13 +1388,8 @@ export function createLinux(init = {}) {
           : E('4 packets transmitted, 0 received, 100% packet loss, time 3050ms'));
         break;
       }
-      case 'ss': case 'netstat': {
-        out = ['Netid State  Recv-Q Send-Q Local Address:Port  Peer Address:Port Process'];
-        if (st.services.sshd.active) out.push(`tcp   LISTEN 0      128          0.0.0.0:22         0.0.0.0:*     users:(("sshd",pid=${st.services.sshd.pid},fd=3))`);
-        if (st.services.nginx.active) out.push(`tcp   LISTEN 0      511          0.0.0.0:80         0.0.0.0:*     users:(("nginx",pid=${st.services.nginx.pid},fd=6))`);
-        out.push('udp   UNCONN 0      0        127.0.0.53:53         0.0.0.0:*     users:(("systemd-resolve",pid=640,fd=12))');
-        break;
-      }
+      case 'ss': out = ssCmd(args); break;
+      case 'netstat': out = netstatCmd(args); break;
       case 'useradd': case 'adduser': out = useradd(args); break;
       case 'usermod': {
         const gi = args.indexOf('-aG');
@@ -1312,23 +1723,10 @@ export function createLinux(init = {}) {
       }
       case 'getenforce': out = [st.selinux]; break;
       case 'setenforce': st.selinux = args[0] === '1' ? 'Enforcing' : 'Permissive'; out = []; break;
-      case 'curl': {
-        const url = args.filter(a => !a.startsWith('-'))[0];
-        if (!url) { out = [E('curl: try \'curl --help\' for more information')]; break; }
-        const local = /localhost|127\.0\.0\.1/.test(url);
-        if (local && !st.services.nginx.active) { out = [D('*   Trying 127.0.0.1:80...'), E('curl: (7) Failed to connect to localhost port 80: Connection refused')]; break; }
-        out = args.includes('-I')
-          ? ['HTTP/1.1 200 OK', 'Server: nginx/1.24.0', 'Content-Type: text/html', 'Content-Length: 21', '']
-          : ['<h1>It works!</h1>'];
-        break;
-      }
-      case 'dig': {
-        const host = args.filter(a => !a.startsWith('-') && !a.startsWith('@'))[0] || 'example.com';
-        out = ['; <<>> DiG 9.18.18 <<>> ' + host, ';; QUESTION SECTION:', `;${host}.\t\t\tIN\tA`, '',
-          ';; ANSWER SECTION:', `${host}.\t\t300\tIN\tA\t93.184.216.34`, '',
-          `;; Query time: 12 msec`, `;; SERVER: ${st.dns[0]}#53(${st.dns[0]})`];
-        break;
-      }
+      case 'curl': out = curlCmd(args); break;
+      case 'dig': out = digCmd(args); break;
+      case 'nslookup': out = nslookupCmd(args); break;
+      case 'host': out = hostCmd(args); break;
       case 'traceroute': out = [`traceroute to ${args[0] || '8.8.8.8'} (${args[0] || '8.8.8.8'}), 30 hops max`,
         ` 1  ${st.gateway} (${st.gateway})  0.412 ms  0.388 ms`,
         ` 2  10.0.0.1 (10.0.0.1)  4.221 ms  4.115 ms`,
@@ -1361,22 +1759,7 @@ export function createLinux(init = {}) {
         out = src.map(l => (col === 0 ? l : (String(l).trim().split(fs2)[col - 1] ?? '')));
         break;
       }
-      case 'nmap': {
-        const target = args.filter(a => !a.startsWith('-'))[0];
-        if (!target) { out = [E('Nmap: ต้องระบุเป้าหมาย เช่น nmap 192.168.10.0/24')]; break; }
-        const openPorts = [];
-        if (st.services.sshd.active) openPorts.push(['22/tcp', 'ssh', 'OpenSSH 8.9p1']);
-        if (st.services.nginx.active) openPorts.push(['80/tcp', 'http', 'nginx 1.24.0']);
-        st.containers.filter(c => c.state === 'Up' && /80/.test(c.ports || '')).forEach(() =>
-          openPorts.push(['8080/tcp', 'http-proxy', 'docker']));
-        out = ['Starting Nmap 7.94 ( https://nmap.org )',
-          `Nmap scan report for ${target}`, 'Host is up (0.00042s latency).', '',
-          'PORT     STATE SERVICE     VERSION'];
-        (openPorts.length ? openPorts : [['22/tcp', 'ssh', 'OpenSSH 8.9p1']])
-          .forEach(([p2, s2, v]) => out.push(`${pad(p2, 8)} open  ${pad(s2, 11)} ${v}`));
-        out.push('', 'Nmap done: 1 IP address (1 host up) scanned in 1.42 seconds');
-        break;
-      }
+      case 'nmap': out = nmapCmd(args); break;
       case 'tcpdump': {
         const ii = args.indexOf('-i');
         const iface = ii >= 0 ? args[ii + 1] : 'any';
@@ -1423,9 +1806,13 @@ export function createLinux(init = {}) {
         'USER     TTY      FROM             LOGIN@   IDLE   WHAT',
         `${pad(st.user, 8)} pts/0    192.168.10.55    09:12    0.00s  w`]; break;
       case 'iptables': case 'nft': {
+        // -n = ไม่แปลงเป็นชื่อ ทั้งฝั่ง address และฝั่งพอร์ต (ของจริงเร็วขึ้นเพราะไม่ต้องรอ DNS)
+        const num = args.includes('-n') || args.includes('--numeric');
+        const anywhere = num ? '0.0.0.0/0' : 'anywhere';
+        const portText2 = (v) => (num ? String(v) : (PORT_NAME[v] || String(v)));
         out = ['Chain INPUT (policy ' + (st.ufw.active ? 'DROP' : 'ACCEPT') + ')',
           'target     prot opt source               destination',
-          ...st.ufw.rules.map(r => `${pad(r.action === 'allow' ? 'ACCEPT' : 'DROP', 10)} tcp  --  ${pad(r.from, 20)} anywhere    tcp dpt:${r.to}`),
+          ...st.ufw.rules.map(r => `${pad(r.action === 'allow' ? 'ACCEPT' : 'DROP', 10)} tcp  --  ${pad(/^[\d.]+$/.test(r.from) ? r.from : anywhere, 20)} ${pad(anywhere, 11)} tcp dpt:${portText2(r.to)}`),
           '', 'Chain FORWARD (policy DROP)', 'Chain OUTPUT (policy ACCEPT)'];
         break;
       }
