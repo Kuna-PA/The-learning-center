@@ -241,6 +241,17 @@ export const SURVIVAL_LABS_2 = [
     story: 'ผู้ใช้ ERP บ่นว่าระบบช้ามากตั้งแต่เมื่อวาน กดอะไรก็หมุน ตรวจจาก monitoring พบ CPU ค้างที่ 95-100% ตลอด 18 ชั่วโมง แต่ไม่มีใครรู้ว่า process ไหนกิน',
     impact: 'ระบบ ERP ช้าจนทำงานไม่ได้ กระทบทั้งบริษัท',
     device: 'linux',
+    // โจทย์บอกว่า CPU ค้าง 95-100% มา 18 ชั่วโมง แต่ ps aux เดิมขึ้น 0.0 ทุกแถว
+    // ข้อ "ดู process ที่กิน CPU มากที่สุด" จึงไม่มีอะไรให้ดู ต้องวางตัวการไว้จริง
+    init: {
+      apply: (st) => {
+        st.procs.push(
+          { pid: 4821, user: 'www-data', cmd: '/usr/bin/php-fpm: pool www', cpu: 97.4, mem: 11.8 },
+          { pid: 4833, user: 'www-data', cmd: '/usr/bin/php-fpm: pool www', cpu: 88.1, mem: 10.2 },
+          { pid: 2210, user: 'mysql', cmd: '/usr/sbin/mysqld', cpu: 42.6, mem: 18.5 },
+        );
+      },
+    },
     tasks: [
       { t: 'ดู load average และ uptime', hint: 'uptime', check: (s, h) => said(h, /^uptime/i) },
       { t: 'ดู process ที่กิน CPU มากที่สุด', hint: 'ps aux', check: (s, h) => said(h, /^(sudo\s+)?ps\s/i) },

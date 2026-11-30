@@ -508,13 +508,24 @@ volumes:
         title: 'Lab 4 — ตรวจสุขภาพระบบและจัดพื้นที่',
         brief: 'เซิร์ฟเวอร์แจ้งเตือนว่าพื้นที่ใกล้เต็มและช้าผิดปกติ ให้ตรวจสอบตามลำดับและจัดการ',
         device: 'linux',
+        // brief บอกว่าพื้นที่ใกล้เต็ม แต่เดิมไม่มีอะไรกินที่อยู่จริงสักอย่าง
+        // ข้อที่ให้ "หาว่าโฟลเดอร์ใดกินพื้นที่" จึงไม่มีคำตอบให้หาเจอ
+        init: {
+          apply: (st) => {
+            st.dirSizes['/var/log/nginx'] = '1.8G';
+            st.dirSizes['/var/log'] = '1.9G';
+            // ให้ df ตรงกับ brief ด้วย — เดิม brief บอกว่าใกล้เต็มแต่ df ขึ้น 32%
+            const root = st.filesystems.find(f => f.mp === '/');
+            root.used = 36700160; root.avail = 3500000;
+          },
+        },
         tasks: [
           { t: 'ตรวจสอบพื้นที่ดิสก์', hint: 'df -h', check: (s, h) => said(h, /^\s*(sudo\s+)?df/i) },
           { t: 'ตรวจสอบโครงสร้างดิสก์', hint: 'lsblk', check: (s, h) => said(h, /^\s*(sudo\s+)?lsblk/i) },
           { t: 'ตรวจสอบหน่วยความจำ', hint: 'free -h', check: (s, h) => said(h, /^\s*(sudo\s+)?free/i) },
           { t: 'ตรวจสอบ load average', hint: 'uptime', check: (s, h) => said(h, /^\s*uptime/i) },
           { t: 'ดู process ที่กำลังทำงาน', hint: 'ps aux', check: (s, h) => said(h, /^\s*(sudo\s+)?ps\s/i) },
-          { t: 'หาว่าโฟลเดอร์ใดใน <code>/var/log</code> กินพื้นที่', hint: 'du -sh /var/log', check: (s, h) => said(h, /^\s*(sudo\s+)?du/i) },
+          { t: 'หาว่าโฟลเดอร์ใดใน <code>/var/log</code> กินพื้นที่', hint: 'du -sh /var/log/* | sort -h', check: (s, h) => said(h, /^\s*(sudo\s+)?du/i) },
           { t: 'สร้างไดเรกทอรีสำรอง <code>/backup/www</code>', hint: 'sudo mkdir -p /backup/www', check: s => !!node(s, '/backup/www') },
           { t: 'คัดลอก <code>/var/www/html/index.html</code> ไปที่ <code>/backup/www</code>', hint: 'sudo cp /var/www/html/index.html /backup/www/', check: s => !!node(s, '/backup/www/index.html') },
           { t: 'ตรวจสอบ log ของ kernel/ระบบผ่าน journalctl', hint: 'journalctl -p err', check: (s, h) => said(h, /journalctl/i) },

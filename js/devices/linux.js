@@ -139,6 +139,7 @@ export function createLinux(init = {}) {
       { name: 'sdc', size: '40G', parts: [] },     // physical volume ของ vg_data
     ],
     lvm: { pvs: ['/dev/sdc'], vgs: { vg_data: { size: '40G', free: '10G', pvs: ['/dev/sdc'] } }, lvs: { lv_app: { vg: 'vg_data', size: '30G', mp: '/mnt/app' } } },
+    procs: [],            // process ที่ lab วางเพิ่ม (เช่นตัวที่กิน CPU) — ps จะเอามาแสดงด้วย
     containers: [],
     images: ['nginx:1.25-alpine', 'postgres:16-alpine', 'ubuntu:22.04'],
     timezone: 'Etc/UTC',
@@ -157,7 +158,9 @@ export function createLinux(init = {}) {
     st.users[st.user] ||= { uid: 1001, home: `/home/${st.user}`, shell: '/bin/bash', groups: [st.user, 'sudo'] };
     st.groups[st.user] ??= 1001;
   }
-  if (init.apply) init.apply(st);
+  // ส่งเครื่องมือให้ lab ใช้ตอนตั้งค่าเริ่มต้นด้วย — บาง lab ต้องวาง "ของกลาง" ไว้ให้ผู้เรียนหาเจอ
+  // เช่น log ที่มีร่องรอยการโจมตีจริง หรือ process ที่กิน CPU จริง
+  if (init.apply) init.apply(st, { writeFile, node });
 
   // ---------- path helpers ----------
   function norm(p) {
@@ -644,6 +647,9 @@ export function createLinux(init = {}) {
     Object.entries(st.services).filter(([, x]) => x.active && x.pid).forEach(([k, x]) => {
       if (!rows.some(r => r[0] === String(x.pid))) rows.push([String(x.pid), 'root', '1', `/usr/sbin/${k}`]);
     });
+    // process ที่ lab วางไว้ — เช่นตัวที่กิน CPU ในโจทย์ "CPU 100%"
+    // ถ้าไม่มีตัวนี้ ผู้เรียนจะเห็นทุกแถวเป็น 0.0 ทั้งที่โจทย์บอกว่าเครื่องแทบไม่ไหวแล้ว
+    (st.procs || []).forEach(x => rows.push([String(x.pid), x.user || 'root', String(x.ppid || 1), x.cmd, x.cpu, x.mem]));
     rows.sort((a, b) => +a[0] - +b[0]);
 
     if (!args.length) {
@@ -654,10 +660,12 @@ export function createLinux(init = {}) {
     }
     if (/e/.test(flags) && /f/.test(flags)) {
       return ['UID          PID    PPID  C STIME TTY          TIME CMD',
-        ...rows.map(r => `${pad(r[1], 10)} ${lpad(r[0], 6)} ${lpad(r[2], 7)}  0 08:55 ${r[1] === 'student' ? 'pts/0   ' : '?       '} 00:00:00 ${r[3]}`)];
+        ...rows.map(r => `${pad(r[1], 10)} ${lpad(r[0], 6)} ${lpad(r[2], 7)} ${lpad(Math.round(r[4] || 0), 2)} 08:55 ${r[1] === 'student' ? 'pts/0   ' : '?       '} 00:00:00 ${r[3]}`)];
     }
+    const cpu = (r) => (r[4] === undefined ? '0.0' : Number(r[4]).toFixed(1));
+    const mem = (r) => (r[5] === undefined ? (r[2] === '0' ? '0.4' : '0.6') : Number(r[5]).toFixed(1));
     return ['USER       PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND',
-      ...rows.map(r => `${pad(r[1], 10)} ${lpad(r[0], 4)}  0.0  ${r[2] === '0' ? '0.4' : '0.6'} ${lpad(16820, 6)} ${lpad(9280, 5)} ${r[1] === 'student' ? 'pts/0   ' : '?       '} Ss   08:55   0:00 ${r[3]}`)];
+      ...rows.map(r => `${pad(r[1], 10)} ${lpad(r[0], 4)} ${lpad(cpu(r), 4)} ${lpad(mem(r), 4)} ${lpad(16820, 6)} ${lpad(9280, 5)} ${r[1] === 'student' ? 'pts/0   ' : '?       '} ${r[4] ? 'R' : 'S'}s   08:55   ${r[4] ? '9:41' : '0:00'} ${r[3]}`)];
   }
 
   function useradd(args) {
@@ -703,9 +711,22 @@ export function createLinux(init = {}) {
     const rest = args.filter(a => !a.startsWith('-'));
     const pat = (rest[0] || '').replace(/^["']|["']$/g, '');
     const files = rest.slice(1);
-    const re = new RegExp(pat, flags.includes('i') ? 'i' : '');
-    const scan = (lines, tag) => lines.filter(l => re.test(l) !== flags.includes('v'))
-      .map(l => (files.length > 1 ? `${tag}:${l}` : l));
+    // -F = หาแบบข้อความตรง ๆ ไม่ใช่ regex · ไม่มีตัวนี้ "../" จะกลายเป็น "อักขระอะไรก็ได้สองตัวแล้วตามด้วย /"
+    // ซึ่งแมตช์แทบทุกบรรทัด ทำให้โจทย์ "หาร่องรอย directory traversal" ได้ผลลวง
+    const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const body = flags.includes('F') ? esc(pat) : pat;
+    const whole = flags.includes('w') ? `\\b(?:${body})\\b` : body;
+    let re;
+    try { re = new RegExp(whole, flags.includes('i') ? 'i' : ''); }
+    catch { re = new RegExp(esc(pat), flags.includes('i') ? 'i' : ''); }
+    const scan = (lines, tag) => {
+      const hit = lines.filter(l => re.test(l) !== flags.includes('v'));
+      if (flags.includes('c')) return [files.length > 1 ? `${tag}:${hit.length}` : String(hit.length)];
+      return hit.map((l) => {
+        const n = flags.includes('n') ? `${lines.indexOf(l) + 1}:` : '';
+        return files.length > 1 ? `${tag}:${n}${l}` : `${n}${l}`;
+      });
+    };
     if (!files.length) return stdin ? scan(stdin, '') : [E('grep: ต้องระบุไฟล์ หรือใช้กับ pipe')];
     const out = [];
     const recursive = flags.includes('r') || flags.includes('R');
@@ -728,8 +749,7 @@ export function createLinux(init = {}) {
       }
       out.push(...scan(n.content.replace(/\n$/, '').split('\n'), f));
     });
-    if (flags.includes('c')) return [String(out.length)];
-    return out;
+    return out;   // -c นับให้ตั้งแต่ใน scan() แล้ว (นับต่อไฟล์ เหมือน grep จริง)
   }
 
   function findCmd(args) {
@@ -1481,7 +1501,16 @@ export function createLinux(init = {}) {
       case 'du': out = duCmd(args); break;
       case 'free': out = freeCmd(args); break;
       case 'lsblk': out = lsblkCmd(); break;
-      case 'uptime': out = [' 09:41:33 up 3 days,  4:12,  1 user,  load average: 0.08, 0.12, 0.09']; break;
+      case 'uptime': {
+        // load ต้องสอดคล้องกับ process ที่กิน CPU อยู่จริง ไม่งั้น lab ที่บอกว่า "CPU ค้าง 100%"
+        // จะมี uptime ขึ้น 0.08 สวนทางกับโจทย์ของตัวเอง
+        const load = (st.procs || []).reduce((n, x) => n + (+x.cpu || 0), 0) / 100;
+        const f = (n) => (Math.round(n * 100) / 100).toFixed(2);
+        out = load > 0.1
+          ? [` 09:41:33 up 3 days,  4:12,  1 user,  load average: ${f(load * 1.9)}, ${f(load * 1.75)}, ${f(load * 1.4)}`]
+          : [' 09:41:33 up 3 days,  4:12,  1 user,  load average: 0.08, 0.12, 0.09'];
+        break;
+      }
       case 'date': out = ['Fri Aug 21 09:41:33 +07 2026']; break;
       case 'ps': out = ps(args); break;
       case 'top': out = [D('(top เป็น interactive — lab นี้ใช้ ps aux แทน)')]; break;
@@ -1959,10 +1988,14 @@ export function createLinux(init = {}) {
       }
       // ---------------- เครื่องมือด้าน Security / Forensics ----------------
       case 'awk': {
-        const src = stdin || [];
+        // เดิมอ่านแต่ stdin ทำให้ awk '{print $1}' access.log (รูปแบบที่ใช้กันที่สุด) ไม่ได้อะไรเลย
         const fi = args.indexOf('-F');
+        const fileArg = args.filter((a, i) => !a.startsWith('-') && i !== fi + 1 && !/\{/.test(a))[0];
+        const fnode = fileArg ? node(fileArg) : null;
+        if (fileArg && !fnode) { out = [E(`awk: cannot open ${fileArg} (No such file or directory)`)]; break; }
+        const src = fnode ? fnode.content.replace(/\n$/, '').split('\n') : (stdin || []);
         const fs2 = fi >= 0 ? args[fi + 1].replace(/^["']|["']$/g, '') : /\s+/;
-        const prog = args.filter(a => /\{/.test(a)).join(' ') || args[args.length - 1] || '';
+        const prog = args.filter(a => /\{/.test(a)).join(' ') || '';
         const m = String(prog).match(/print\s+\$(\d+)/);
         if (!m) { out = [D('(lab นี้รองรับ awk เฉพาะรูปแบบ \'{print $N}\')')]; break; }
         const col = +m[1];

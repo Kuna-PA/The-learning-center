@@ -276,7 +276,7 @@ test('ข้อที่ให้หาโฟลเดอร์ที่กิ�
   const asked = [];
   for (const lab of labs) {
     for (const task of lab.tasks) {
-      if (!/กินพื้นที่มากที่สุด/.test(task.t)) continue;
+      if (!/กินพื้นที่/.test(task.t)) continue;
       const dev = createDevice(lab.device, lab.init || {});
       const out = hintCommands(task.hint).flatMap(c => dev.exec(c))
         .map(l => (typeof l === 'string' ? l : l.s));
@@ -291,4 +291,28 @@ test('ข้อที่ให้หาโฟลเดอร์ที่กิ�
     assert.ok(sizes.some(x => /G$/.test(x)),
       `[${a.lab}] "${a.hint}" ไม่มีรายการไหนใหญ่ระดับ G เลย — ไม่มีตัวการให้หาเจอ`);
   }
+});
+
+/**
+ * โจทย์แนว "ไล่หาร่องรอย" ต้องมีร่องรอยอยู่จริงในเครื่อง
+ * เดิมมี lab ที่ให้ grep หา SQL injection / XSS ใน access.log ทั้งที่ log มีแต่ request ปกติ
+ * ผู้เรียนพิมพ์ถูกทุกอย่างแต่ไม่เจออะไร แล้วข้อท้ายกลับให้บล็อก IP ที่ไม่เคยโผล่ที่ไหนเลย
+ */
+test('ข้อที่ให้ค้นหาร่องรอย ต้องค้นแล้วเจอของจริง', () => {
+  const miss = [];
+  for (const lab of labs) {
+    const dev = createDevice(lab.device, lab.init || {});
+    for (const task of lab.tasks) {
+      const out = hintCommands(task.hint).flatMap(c => {
+        try { return dev.exec(c) || []; } catch { return []; }
+      }).map(l => (typeof l === 'string' ? l : l.s)).filter(x => String(x).trim());
+      const t = String(task.t).replace(/<[^>]+>/g, '');
+      // เอาเฉพาะข้อที่ "ค้นหา" ด้วย grep/find จริง ๆ ไม่ใช่ข้อที่สั่งให้ทำอะไรสักอย่าง
+      if (!/ค้นหา|ไล่หา|หาร่องรอย/.test(t)) continue;
+      if (!/^(sudo\s+)?(grep|find|awk|ausearch|journalctl)/.test(String(task.hint).trim())) continue;
+      if (!out.length) miss.push(`[${lab.id}] ${t.trim().slice(0, 50)}  →  ${task.hint}`);
+    }
+  }
+  assert.deepEqual(miss, [],
+    'ข้อพวกนี้ให้ค้นหาแต่ค้นแล้วไม่เจออะไรเลย — ต้องวางของกลางไว้ใน lab ให้ผู้เรียนหาเจอ');
 });
