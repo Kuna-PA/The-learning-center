@@ -408,23 +408,45 @@ export function createLinux(init = {}) {
       return out;
     }
     if (['r', 'route'].includes(a[0])) {
-      if (a[1] === 'add') {
-        const via = args[args.indexOf('via') + 1];
-        if (args[2] === 'default' || args[2] === '0.0.0.0/0') st.gateway = via;
-        else (st.routes ||= []).push({ dst: args[2], via });
+      // เพิ่ม/ลบเส้นทาง — เก็บ dev กับตระกูล IP ไว้ด้วย จะได้แสดงกลับมาให้ถูก
+      // เดิมเก็บลง st.routes แล้วไม่เคยเอามาแสดง ผู้เรียนจึงเพิ่ม route สำเร็จ
+      // แล้วพิมพ์ ip route ดูก็ไม่เห็นอะไรเปลี่ยน ซึ่งขัดกับโจทย์ของ Lab ตรง ๆ
+      if (a[1] === 'add' || a[1] === 'del' || a[1] === 'delete' || a[1] === 'replace') {
+        const dst = args[2] || '';
+        const vi = args.indexOf('via'), di = args.indexOf('dev');
+        const via = vi >= 0 ? args[vi + 1] : null;
+        const dev = di >= 0 ? args[di + 1] : 'ens33';
+        const isDefault = dst === 'default' || dst === '0.0.0.0/0' || dst === '::/0';
+        const fam = dst.includes(':') || (via || '').includes(':') ? 6 : 4;
+        st.routes ||= [];
+        if (a[1] === 'del' || a[1] === 'delete') {
+          if (isDefault && fam === 4) st.gateway = null;
+          st.routes = st.routes.filter(r => r.dst !== dst);
+          return [];
+        }
+        if (!dst) return [E('Usage: ip route add DST via GATEWAY [dev IFACE]')];
+        if (isDefault && fam === 4) { st.gateway = via; return []; }
+        if (!via && di < 0) return [E(`Error: any valid prefix is expected rather than "${dst}".`)];
+        st.routes = st.routes.filter(r => r.dst !== dst);
+        st.routes.push({ dst, via, dev, fam });
         return [];
       }
+      const extra = (st.routes || []).filter(r => (v6 ? r.fam === 6 : r.fam !== 6));
       if (v6) {
         const out6 = [];
+        extra.forEach(r => out6.push(`${r.dst} via ${r.via} dev ${r.dev} metric 1024 pref medium`));
         Object.entries(st.ifaces).forEach(([name, i]) => {
           if (name === 'lo') return;
-          (i.ip6 || []).forEach(x => out6.push(`${x.ip}/${x.prefix} dev ${name} proto kernel metric 256`));
-          out6.push(`fe80::/64 dev ${name} proto kernel metric 256`);
+          (i.ip6 || []).forEach(x => out6.push(`${x.ip}/${x.prefix} dev ${name} proto kernel metric 256 pref medium`));
+          out6.push(`fe80::/64 dev ${name} proto kernel metric 256 pref medium`);
         });
         return out6.length ? out6 : [D('(ยังไม่มีเส้นทาง IPv6)')];
       }
       const out = [];
       if (st.gateway) out.push(`default via ${st.gateway} dev ens33 proto static`);
+      extra.forEach(r => out.push(r.via
+        ? `${r.dst} via ${r.via} dev ${r.dev} proto static`
+        : `${r.dst} dev ${r.dev} proto static scope link`));
       Object.entries(st.ifaces).forEach(([name, i]) => {
         if (i.ip && name !== 'lo') out.push(`${i.ip.split('.').slice(0, 3).join('.')}.0/${i.prefix} dev ${name} proto kernel scope link src ${i.ip}`);
       });
@@ -513,10 +535,25 @@ export function createLinux(init = {}) {
   }
 
   /** lsblk — สร้างจากรายการดิสก์จริงในสถานะ จะได้เห็นดิสก์ก้อนใหม่ที่เพิ่งเสียบเข้าเครื่อง */
+  /**
+   * LVM ของเครื่องนี้ถูกเก็บสองที่: st.lvm คือของที่ติดมากับเครื่องตั้งแต่ต้น
+   * ส่วน st.vgs / st.lvs คือของที่ผู้เรียนสร้างเองใน Lab (ตัวตรวจ task อ่านสองที่นี้แยกกัน)
+   * แต่คำสั่งที่ใช้ "ดู" กลับอ่านแค่ st.lvm ผู้เรียนจึงสร้าง LV สำเร็จ
+   * แล้วพิมพ์ lvs ดูไม่เห็นของที่เพิ่งสร้าง ซึ่งขัดกับสิ่งที่คำสั่งเพิ่งบอกว่าทำเสร็จแล้ว
+   * สองฟังก์ชันนี้รวมทั้งสองคลังให้เป็นภาพเดียวสำหรับการแสดงผล
+   */
+  const allVgs = () => ({ ...st.lvm.vgs, ...Object.fromEntries(Object.entries(st.vgs || {})
+    .map(([k, v]) => [k, { size: v.size, free: v.free, pvs: v.pvs || [] }])) });
+  const allLvs = () => ({ ...st.lvm.lvs, ...Object.fromEntries(Object.entries(st.lvs || {})
+    .map(([k, v]) => [k, { vg: v.vg, size: v.size, mp: v.mp || mountOf(v.path || `/dev/${v.vg}/${k}`), fs: v.fs }])) });
+  /** จุด mount ปัจจุบันของ device หนึ่ง ๆ — ใช้เติมคอลัมน์ MOUNTPOINTS ของ lsblk */
+  const mountOf = (dev) => (st.mounts.find(m => m.dev === dev) || {}).mp || '';
+
   function lsblkCmd() {
     const rows = [['NAME', 'MAJ:MIN', 'RM', 'SIZE', 'RO', 'TYPE', 'MOUNTPOINTS']];
-    const lvsOf = (dev, indent) => Object.entries(st.lvm.lvs)
-      .filter(([, lv]) => st.lvm.vgs[lv.vg] && st.lvm.vgs[lv.vg].pvs.includes(dev))
+    const vgs = allVgs(), lvs = allLvs();
+    const lvsOf = (dev, indent) => Object.entries(lvs)
+      .filter(([, lv]) => vgs[lv.vg] && vgs[lv.vg].pvs.includes(dev))
       .map(([name, lv], i, arr) =>
         [`${indent}${i === arr.length - 1 ? '└─' : '├─'}${lv.vg}-${name}`, '253:' + i, '0', lv.size, '0', 'lvm', lv.mp || '']);
     let major = 0;
@@ -1231,7 +1268,14 @@ export function createLinux(init = {}) {
       case 'vgcreate': {
         const [vg, ...pvs] = args.filter(a => !a.startsWith('-'));
         if (!vg || !pvs.length) { out = [E('usage: vgcreate <vg> <pv...>')]; break; }
-        st.vgs[vg] = { pvs, size: '20.00g', free: '20.00g' };
+        const missing = pvs.find(x => !st.lvm.pvs.includes(x));
+        if (missing) {
+          out = [E(`  Physical volume "${missing}" not found.`), D('สร้างเป็น physical volume ก่อนด้วย pvcreate')];
+          break;
+        }
+        // ขนาดมาจากดิสก์จริง ไม่ใช่เลขตายตัว ไม่งั้น vgs/lvcreate จะบอกขนาดไม่ตรงกับ lsblk
+        const total = pvs.reduce((n, x) => n + toKiB((st.disks.find(d => '/dev/' + d.name === x) || {}).size || '20G'), 0);
+        st.vgs[vg] = { pvs, size: humanKiB(total), free: humanKiB(total) };
         out = [OK(`  Volume group "${vg}" successfully created`)];
         break;
       }
@@ -1242,7 +1286,13 @@ export function createLinux(init = {}) {
         const size = li >= 0 ? args[li + 1] : '1G';
         const vg = args.filter(a => !a.startsWith('-') && a !== name && a !== size).pop();
         if (!name || !vg) { out = [E('usage: lvcreate -n <name> -L <size> <vg>')]; break; }
-        if (!st.vgs[vg]) { out = [E(`  Volume group "${vg}" not found`)]; break; }
+        const group = st.vgs[vg] || st.lvm.vgs[vg];
+        if (!group) { out = [E(`  Volume group "${vg}" not found`)]; break; }
+        if (toKiB(size) > toKiB(group.free)) {
+          out = [E(`  Volume group "${vg}" has insufficient free space (${group.free} < ${size}).`)];
+          break;
+        }
+        group.free = humanKiB(toKiB(group.free) - toKiB(size));
         st.lvs[name] = { vg, size, fs: null, path: `/dev/${vg}/${name}` };
         out = [OK(`  Logical volume "${name}" created.`)];
         break;
@@ -1251,7 +1301,8 @@ export function createLinux(init = {}) {
         const type = cmd === 'mkfs' ? (args[args.indexOf('-t') + 1] || 'ext4') : cmd.split('.')[1];
         const dev = args.filter(a => !a.startsWith('-') && a !== type).pop();
         if (!dev) { out = [E('usage: mkfs.ext4 <device>')]; break; }
-        const lv = Object.values(st.lvs).find(l => l.path === dev);
+        const lv = Object.values(st.lvs).find(l => l.path === dev)
+          || Object.entries(st.lvm.lvs).find(([k, l]) => dev === `/dev/${l.vg}/${k}` || dev === `/dev/mapper/${l.vg}-${k}`)?.[1];
         if (lv) lv.fs = type;
         st.formatted.push({ dev, type });
         out = [`mke2fs 1.46.5 (30-Dec-2021)`, OK(`Creating filesystem with 1310720 4k blocks on ${dev} (${type})`), 'done'];
@@ -1568,6 +1619,19 @@ export function createLinux(init = {}) {
         const f = args.filter(a => !a.startsWith('-'));
         if (f.length < 2) { out = [E('mount: ต้องระบุ device และ mountpoint')]; break; }
         if (!node(f[1])) { out = [E(`mount: mount point ${f[1]} does not exist`)]; break; }
+        // ต้องมี device นั้นอยู่จริงด้วย ไม่งั้นพิมพ์ชื่อดิสก์ผิดแล้วระบบเงียบ
+        // ผู้เรียนจะเข้าใจว่า mount สำเร็จ แล้วไปงงตอนหาไฟล์ไม่เจอ
+        const known = [
+          ...st.disks.flatMap(d => [`/dev/${d.name}`, ...d.parts.map(x => `/dev/${x.name}`)]),
+          ...Object.entries(allLvs()).flatMap(([name, lv]) => [`/dev/${lv.vg}/${name}`, `/dev/mapper/${lv.vg}-${name}`]),
+        ];
+        // ยอมรับพาร์ทิชันที่เพิ่งสร้างด้วย เช่น /dev/sdb1 บนดิสก์ sdb ที่มีอยู่จริง
+        const onKnownDisk = /^\/dev\/([a-z]+)\d+$/.test(f[0]) && st.disks.some(d => d.name === f[0].replace(/^\/dev\/([a-z]+)\d+$/, '$1'));
+        if (!/^\/dev\//.test(f[0])) { /* label หรือ UUID — ปล่อยผ่าน */ }
+        else if (!known.includes(f[0]) && !onKnownDisk) {
+          out = [E(`mount: ${f[1]}: special device ${f[0]} does not exist.`)];
+          break;
+        }
         // เก็บเป็น path เต็มเสมอ — ผู้ใช้ที่ cd เข้าไปก่อนแล้วสั่ง mount ด้วยชื่อสั้น
         // ต้องได้ผลเหมือนพิมพ์ path เต็ม ไม่งั้นตาราง mount จะมีทั้งสองรูปปนกัน
         st.mounts.push({ dev: f[0], mp: norm(f[1]), fs: 'ext4', opts: 'defaults' });
@@ -1627,8 +1691,12 @@ export function createLinux(init = {}) {
         out = [OK(`Volume group "${args[0]}" successfully extended`)];
         break;
       }
-      case 'vgs': out = ['  VG       #PV #LV #SN Attr   VSize  VFree',
-      ...Object.entries(st.lvm.vgs).map(([k, v]) => `  ${pad(k, 8)} ${lpad(v.pvs.length, 3)}   1   0 wz--n- ${pad(v.size, 6)} ${v.free}`)]; break;
+      case 'vgs': {
+        const lvs = allLvs();
+        out = ['  VG       #PV #LV #SN Attr   VSize  VFree',
+          ...Object.entries(allVgs()).map(([k, v]) => `  ${pad(k, 8)} ${lpad(v.pvs.length, 3)} ${lpad(Object.values(lvs).filter(l => l.vg === k).length, 3)}   0 wz--n- ${pad(v.size, 6)} ${v.free}`)];
+        break;
+      }
       case 'pvs': {
         // ขนาดของแต่ละ PV มาจากดิสก์จริง ส่วนพื้นที่ว่างของ VG จะเหลืออยู่ที่ PV ตัวท้ายที่เพิ่มเข้ามา
         // (LVM จัดสรรเรียงไปข้างหน้า) — ผลรวมจึงตรงกับที่ vgs รายงาน
@@ -1640,9 +1708,10 @@ export function createLinux(init = {}) {
           }
           return toKiB('40G');
         };
-        const vgOf = (pv) => Object.keys(st.lvm.vgs).find(k => st.lvm.vgs[k].pvs.includes(pv)) || '';
+        const vgsAll = allVgs();
+        const vgOf = (pv) => Object.keys(vgsAll).find(k => vgsAll[k].pvs.includes(pv)) || '';
         const freeLeft = {};
-        Object.entries(st.lvm.vgs).forEach(([k, v]) => { freeLeft[k] = toKiB(v.free); });
+        Object.entries(vgsAll).forEach(([k, v]) => { freeLeft[k] = toKiB(v.free); });
         const freeOf = {};
         [...st.lvm.pvs].reverse().forEach((pv) => {
           const vg = vgOf(pv);
@@ -1659,11 +1728,11 @@ export function createLinux(init = {}) {
         break;
       }
       case 'lvs': out = ['  LV     VG      Attr       LSize  Pool Origin',
-      ...Object.entries(st.lvm.lvs).map(([k, v]) => `  ${pad(k, 6)} ${pad(v.vg, 7)} -wi-ao---- ${v.size}`)]; break;
+      ...Object.entries(allLvs()).map(([k, v]) => `  ${pad(k, 6)} ${pad(v.vg, 7)} -wi-ao---- ${v.size}`)]; break;
       case 'lvextend': {
         const target = args.filter(a => !a.startsWith('-')).pop();
         const name = String(target).split('/').pop();
-        const lv = st.lvm.lvs[name];
+        const lv = st.lvm.lvs[name] || (st.lvs || {})[name];
         if (!lv) { out = [E(`Logical volume "${target}" not found.`)]; break; }
         const vg = st.lvm.vgs[lv.vg];
         const free = toKiB(vg ? vg.free : 0);

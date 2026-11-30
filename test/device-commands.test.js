@@ -321,3 +321,56 @@ test('Get-EventLog แยกตาม log ที่ขอ', () => {
   assert.doesNotMatch(run(dev, 'Get-EventLog -LogName Security -EntryType FailureAudit'), /SuccessAudit/);
   assert.match(run(dev, 'Get-EventLog -LogName NoSuchLog'), /ไม่พบ log/);
 });
+
+// ---------------- คำสั่งที่ทำสำเร็จแล้ว แต่ผลไม่ไปโผล่ที่คำสั่ง "ดู" ----------------
+test('สิ่งที่เพิ่งตั้งค่าไป ต้องเห็นได้จากคำสั่งที่ใช้ดู', async (t) => {
+  await t.test('ip route add แล้วต้องเห็นใน ip route', () => {
+    const dev = linux();
+    dev.exec('sudo ip route add 10.20.0.0/16 via 192.168.10.254');
+    dev.exec('sudo ip route add default via 192.168.10.1');
+    const o = run(dev, 'ip route');
+    assert.match(o, /^default via 192\.168\.10\.1 dev ens33/m);
+    assert.match(o, /^10\.20\.0\.0\/16 via 192\.168\.10\.254 dev ens33/m,
+      'Lab สั่งให้เพิ่ม route แล้วให้ "ตรวจตารางเส้นทางที่ได้" — ถ้าไม่โผล่ก็ไม่มีอะไรให้ตรวจ');
+
+    dev.exec('sudo ip route del 10.20.0.0/16');
+    assert.doesNotMatch(run(dev, 'ip route'), /10\.20\.0\.0/);
+  });
+
+  await t.test('ip -6 route add แยกตระกูลกับ IPv4', () => {
+    const dev = linux();
+    dev.exec('sudo ip -6 route add 2001:db8:a::/64 via fe80::1 dev ens33');
+    assert.match(run(dev, 'ip -6 route'), /2001:db8:a::\/64 via fe80::1 dev ens33/);
+    assert.doesNotMatch(run(dev, 'ip route'), /2001:db8/, 'เส้นทาง IPv6 ต้องไม่ไปโผล่ในตาราง IPv4');
+  });
+
+  await t.test('สร้าง VG/LV เองแล้วต้องเห็นใน vgs / lvs / lsblk', () => {
+    const dev = linux();
+    dev.exec('sudo pvcreate /dev/sdb');
+    dev.exec('sudo vgcreate vgdata /dev/sdb');
+    dev.exec('sudo lvcreate -n lvapp -L 10G vgdata');
+    assert.match(run(dev, 'sudo vgs'), /vgdata\s+1\s+1/);
+    assert.match(run(dev, 'sudo lvs'), /lvapp\s+vgdata/,
+      'สร้าง LV สำเร็จแต่ lvs ไม่เห็น = คำสั่งบอกอย่าง ผลบอกอีกอย่าง');
+    assert.match(run(dev, 'sudo pvs'), /\/dev\/sdb\s+vgdata/);
+    assert.match(run(dev, 'lsblk'), /vgdata-lvapp/);
+  });
+
+  await t.test('ขนาด VG มาจากดิสก์จริง และสร้าง LV เกินพื้นที่ไม่ได้', () => {
+    const dev = linux();
+    dev.exec('sudo pvcreate /dev/sdb');            // sdb = 30G
+    dev.exec('sudo vgcreate vgdata /dev/sdb');
+    assert.match(run(dev, 'sudo vgs'), /vgdata\s+1\s+0\s+0 wz--n- 30G/);
+    assert.match(run(dev, 'sudo lvcreate -n big -L 100G vgdata'), /insufficient free space/);
+    assert.doesNotMatch(run(dev, 'sudo lvs'), /big/);
+  });
+
+  await t.test('mount device ที่ไม่มีอยู่จริงต้องฟ้อง ไม่ใช่เงียบแล้วเข้าไปอยู่ในตาราง', () => {
+    const dev = linux();
+    dev.exec('sudo mkdir -p /mnt/data');
+    assert.match(run(dev, 'sudo mount /dev/sdzz /mnt/data'), /special device \/dev\/sdzz does not exist/);
+    assert.doesNotMatch(run(dev, 'mount'), /sdzz/);
+    assert.equal(run(dev, 'sudo mount /dev/sdb1 /mnt/data'), '', 'ดิสก์ที่มีอยู่จริงต้อง mount ได้เงียบ ๆ');
+    assert.match(run(dev, 'mount'), /\/dev\/sdb1 on \/mnt\/data/);
+  });
+});
