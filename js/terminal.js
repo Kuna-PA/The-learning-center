@@ -48,23 +48,41 @@ export function tabComplete(cur, dev) {
     return offer(names.filter(n => n.toLowerCase().startsWith(token.toLowerCase())), lead, ' ');
   }
 
-  // Cisco / MikroTik เป็นภาษาคำสั่งเป็นชั้น ๆ — เติมทั้งบรรทัดจากรายการตัวอย่าง
-  // จับแบบตรงตัวก่อน ถ้าไม่เจอค่อยจับแบบย่อทีละคำ ("sho run" -> "show running-config")
-  const list = all();
-  let hits = list.filter(c => c.toLowerCase().startsWith(cur.toLowerCase()));
-  if (!hits.length) {
-    const words = cur.trim().split(/\s+/);
-    hits = list.filter(c => {
-      const cw = c.trim().split(/\s+/);
-      return cw.length >= words.length
-        && words.every((w, i) => cw[i].toLowerCase().startsWith(w.toLowerCase()));
-    });
+  // Cisco / MikroTik เป็นภาษาคำสั่งเป็นชั้น ๆ — เติม "ทีละคำ" ตามชั้นที่กำลังพิมพ์อยู่
+  //
+  // เดิมเทียบทั้งบรรทัดกับรายการตัวอย่าง พอพิมพ์ "/ip" แล้วกด Tab จึงพ่นคำสั่งเต็มบรรทัด
+  // ออกมาทั้งหมดที่ขึ้นต้นด้วย /ip (พร้อมค่าตัวอย่างอย่าง address=192.168.88.1/24 ติดมาด้วย)
+  // ซึ่งไม่เหมือน RouterOS หรือ IOS ของจริงที่โชว์แค่ "ชั้นถัดไป" เป็นคำสั้น ๆ
+  const list = all().map(c => c.trim().split(/\s+/));
+  const endsSpace = /\s$/.test(cur);
+  const typed = cur.trim().split(/\s+/).filter(Boolean);
+  const depth = endsSpace ? typed.length : typed.length - 1;
+  const prefix = endsSpace ? '' : (typed[typed.length - 1] || '');
+
+  // ค่าอาร์กิวเมนต์ในตัวอย่าง (address=192.168.88.1/24) ไม่ใช่สิ่งที่ควรเติมให้
+  // เติมได้แค่ชื่อพารามิเตอร์ ส่วนค่าผู้เรียนต้องคิดเอง
+  const nameOnly = (w) => (w.includes('=') ? w.slice(0, w.indexOf('=') + 1) : w);
+  const starts = (w, t) => w.toLowerCase().startsWith(t.toLowerCase());
+
+  const matches = list.filter(w => w.length > depth
+    && typed.slice(0, depth).every((t, i) => starts(w[i], t)));
+  const nexts = [...new Set(matches.map(w => nameOnly(w[depth])).filter(w => starts(w, prefix)))].sort();
+  if (!nexts.length) return {};
+
+  // คำที่พิมพ์ไปแล้วให้ขยายเป็นคำเต็มถ้าทุกตัวเลือกตรงกัน ("sho" -> "show")
+  const head = typed.slice(0, depth)
+    .map((t, i) => (new Set(matches.map(w => w[i])).size === 1 ? matches[0][i] : t));
+  const join = (w) => [...head, w].join(' ');
+  // มีชั้นลึกกว่านี้ต่อไหม — ถ้ามีก็เว้นวรรคให้พิมพ์ต่อได้เลย
+  const deeper = (w) => matches.some(m => nameOnly(m[depth]) === w && m.length > depth + 1);
+
+  if (nexts.length === 1) {
+    const w = nexts[0];
+    return { value: join(w) + (deeper(w) && !w.endsWith('=') ? ' ' : '') };
   }
-  if (!hits.length) return {};
-  if (hits.length === 1) return { value: hits[0] };
-  const common = sharedPrefix(hits, true);
-  if (common.length && common.toLowerCase() !== cur.toLowerCase()) return { value: common };
-  return { list: hits };
+  const shared = sharedPrefix(nexts, true);
+  if (shared.length > prefix.length) return { value: join(shared) };
+  return { list: nexts };
 }
 
 export function createTerminal({ device, initial = {}, onExec, height }) {

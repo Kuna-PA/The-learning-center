@@ -316,3 +316,42 @@ test('ข้อที่ให้ค้นหาร่องรอย ต้อ�
   assert.deepEqual(miss, [],
     'ข้อพวกนี้ให้ค้นหาแต่ค้นแล้วไม่เจออะไรเลย — ต้องวางของกลางไว้ใน lab ให้ผู้เรียนหาเจอ');
 });
+
+// ============================================================
+//  Tab บนอุปกรณ์ที่คำสั่งเป็นชั้น ๆ (MikroTik / Cisco)
+//  ต้องเติมทีละชั้นเหมือนของจริง ไม่ใช่พ่นคำสั่งเต็มบรรทัดออกมาทั้งหมด
+//  ที่ถูกรายงาน: พิมพ์ /ip แล้วกด Tab ได้คำสั่งทุกบรรทัดที่ขึ้นต้นด้วย /ip
+//  พร้อมค่าตัวอย่างอย่าง address=192.168.88.1/24 ติดมาด้วย ซึ่งไม่สมจริง
+// ============================================================
+test('Tab: MikroTik เติมทีละชั้นและโชว์เฉพาะเมนูของชั้นนั้น', () => {
+  const d = createDevice('mikrotik', {});
+
+  assert.deepEqual(tabComplete('/ip', d), { value: '/ip ' }, 'เมนูเดียวที่ตรง ต้องเติมให้เลย');
+  assert.deepEqual(tabComplete('/ip addr', d), { value: '/ip address ' });
+
+  const lvl = tabComplete('/ip ', d);
+  assert.ok(lvl.list, 'ชั้นที่มีหลายเมนูต้องโชว์รายการ');
+  assert.ok(lvl.list.includes('address') && lvl.list.includes('route'),
+    'ต้องมีเมนูของชั้นนั้นอยู่จริง');
+  assert.ok(lvl.list.every(x => !x.includes(' ') && !x.startsWith('/')),
+    'ต้องเป็นชื่อเมนูสั้น ๆ ของชั้นถัดไป ไม่ใช่คำสั่งเต็มบรรทัด');
+  assert.ok(lvl.list.every(x => !x.includes('=')),
+    'ห้ามมีค่าตัวอย่างอย่าง address=192.168.88.1/24 ปนมา');
+
+  const act = tabComplete('/ip address ', d);
+  assert.ok(act.list.includes('add') && act.list.includes('print'));
+
+  assert.deepEqual(tabComplete('/ip address add ', d), { value: '/ip address add address=' },
+    'ถึงชั้นอาร์กิวเมนต์ ต้องเติมได้แค่ชื่อพารามิเตอร์ ค่าให้ผู้เรียนคิดเอง');
+
+  assert.deepEqual(tabComplete('/zz', d), {}, 'ไม่มีอะไรตรง ต้องไม่เดามั่ว');
+});
+
+test('Tab: Cisco ก็โชว์เฉพาะคำของชั้นถัดไป', () => {
+  const c = createDevice('cisco', {});
+  c.exec('enable');
+  const r = tabComplete('show ', c);
+  assert.ok(r.list.includes('running-config') && r.list.includes('vlan'));
+  assert.ok(r.list.every(x => !x.includes(' ')), 'ต้องเป็นคำเดียว ไม่ใช่ทั้งบรรทัด');
+  assert.deepEqual(tabComplete('show ip ', c).list.includes('route'), true);
+});
