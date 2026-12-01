@@ -22,6 +22,22 @@ services:
       # เปิดสองตัวล่างนี้เมื่อมี reverse proxy ครอบ HTTPS อยู่ข้างหน้า
       # LC_TRUST_PROXY: "1"
       # LC_SECURE_COOKIE: "1"
+      #
+      # ---------- ส่งอีเมลเชิญผู้เรียนให้ตั้งรหัสผ่านและ MFA เอง ----------
+      # ไม่ตั้งก็ใช้งานได้ — ระบบจะคืนลิงก์มาให้ผู้ดูแลคัดลอกส่งเอง
+      #
+      # ที่อยู่เว็บสำหรับประกอบลิงก์ในจดหมาย — ตั้งเสมอเมื่อขึ้นอินเทอร์เน็ตจริง
+      # ไม่ตั้งแล้วต้องเดาจากหัว Host ซึ่งผู้เรียก API เป็นคนกำหนดเอง
+      # LC_BASE_URL: "https://asd-academy.com"
+      #
+      # LC_SMTP_HOST: "smtp.gmail.com"
+      # LC_SMTP_PORT: "587"            # 465 = TLS ตั้งแต่แรก · 587 = STARTTLS · 25 = ไม่เข้ารหัส
+      # LC_SMTP_USER: "noreply@asd-academy.com"
+      # LC_SMTP_PASS: "รหัสผ่านแอป ไม่ใช่รหัสบัญชีจริง"
+      # LC_SMTP_FROM: "ศูนย์ฝึกอบรม ASD <noreply@asd-academy.com>"
+      #
+      # อายุลิงก์เชิญ (ชั่วโมง) ค่าเริ่มต้น 72
+      # LC_INVITE_TTL_HOURS: "72"
     volumes:
       # ฐานข้อมูลอยู่ใน volume ไม่ใช่ใน container — ลบ container ทิ้งข้อมูลก็ยังอยู่
       - asd-data:/data

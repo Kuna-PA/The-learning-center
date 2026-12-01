@@ -210,6 +210,47 @@ export const auth = {
     } catch (e) { return fail(e); }
   },
 
+  /**
+   * ผู้ดูแลสร้างบัญชีแล้วให้ระบบส่งลิงก์ตั้งรหัสผ่านไปทางอีเมล
+   * ไม่ส่ง password ไปเลย = เซิร์ฟเวอร์จะสุ่มรหัสที่ไม่มีใครรู้ แล้วออกลิงก์ให้แทน
+   * @returns {{ok:boolean, user?:object, invite?:{url:string,emailed:boolean,mailError:?string}}}
+   */
+  async adminInviteUser({ username, display, email, empId, role = 'user' }) {
+    if (mode === 'local') return { ok: false, msg: 'โหมดออฟไลน์ส่งอีเมลไม่ได้ — ต้องมีเซิร์ฟเวอร์' };
+    try {
+      const r = await api.post('/api/admin/users', { username, display, email, empId, role });
+      await auth.loadUsers();
+      return { ok: true, user: r.user, invite: r.invite || null };
+    } catch (e) { return fail(e); }
+  },
+
+  /** ออกลิงก์ตั้งรหัสผ่านใหม่ให้ผู้ใช้ที่มีอยู่แล้ว (ลืมรหัส / เชิญซ้ำ) */
+  async adminSendInvite(username, email) {
+    if (mode === 'local') return { ok: false, msg: 'โหมดออฟไลน์ส่งอีเมลไม่ได้ — ต้องมีเซิร์ฟเวอร์' };
+    try {
+      const r = await api.post(`/api/admin/invite/${encodeURIComponent(username)}`, email ? { email } : {});
+      await auth.loadUsers();
+      return { ok: true, invite: r.invite };
+    } catch (e) { return fail(e); }
+  },
+
+  /** อ่านลิงก์เชิญโดยยังไม่ใช้ — หน้า #/setup/<token> เรียกตอนเปิด */
+  async inviteInfo(token) {
+    try {
+      const r = await api.get(`/api/invite/${encodeURIComponent(token)}`);
+      return { ok: true, ...r.invite, requireMfa: r.requireMfa };
+    } catch (e) { return fail(e); }
+  },
+
+  /** ใช้ลิงก์: ตั้งรหัสผ่านแล้วเข้าระบบเลย (ยกเว้นบัญชีที่เปิด MFA ไว้แล้ว) */
+  async inviteClaim(token, password) {
+    try {
+      const r = await api.post(`/api/invite/${encodeURIComponent(token)}`, { password });
+      if (!r.mfaRequired) { mode = 'server'; cache.user = r.user; }
+      return { ok: true, user: r.user, mfaRequired: !!r.mfaRequired };
+    } catch (e) { return fail(e); }
+  },
+
   /** โหลดรายชื่อผู้ใช้ทั้งหมด (เฉพาะ admin) มาไว้ใน auth.users */
   async loadUsers() {
     if (!auth.isAdmin) { cache.users = {}; return cache.users; }
@@ -217,9 +258,15 @@ export const auth = {
     try {
       const r = await api.get('/api/admin/users');
       cache.users = Object.fromEntries(r.users.map((u) => [u.username, u]));
+      cache.mailer = !!r.mailer;
+      cache.inviteTtlHours = r.inviteTtlHours || 72;
     } catch { cache.users = {}; }
     return cache.users;
   },
+
+  /** เซิร์ฟเวอร์ตั้งค่า SMTP ไว้ไหม — หน้า admin ใช้เลือกข้อความที่ถูกต้อง */
+  get mailerReady() { return !!cache.mailer; },
+  get inviteTtlHours() { return cache.inviteTtlHours || 72; },
 
   /** จำนวนบัญชีในระบบ — ใช้ตัดสินว่าจะโชว์คำแนะนำครั้งแรกไหม */
   async accountCount() {

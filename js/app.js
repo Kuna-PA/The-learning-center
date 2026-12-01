@@ -308,6 +308,96 @@ async function renderMfaEnrollGate() {
   wireMfaEnroll(() => startSession());
 }
 
+/** โครงหน้าเดียวกับหน้าล็อกอิน — ใช้ซ้ำทุกจอที่ยังไม่ได้เข้าระบบ */
+const loginShell = (inner, wide = false) => `
+  <div class="login-shell enroll">
+    <section class="login-hero">
+      <span class="hero-pill">⚡ ศูนย์ฝึกอบรม IT Infrastructure &amp; System Engineering</span>
+      <img class="hero-art" src="assets/levels/lv5.png" alt="" loading="eager" decoding="async">
+    </section>
+    <div class="login-card${wide ? ' wide' : ''}">
+      <div class="brand"><img class="brand-logo" src="assets/logo-full.png" alt="ASD ACADEMY"></div>
+      ${inner}
+    </div>
+  </div>`;
+
+/**
+ * หน้าตั้งรหัสผ่านจากลิงก์ที่ส่งไปทางอีเมล — #/setup/<token>
+ *
+ * เส้นทางนี้คือทางเดียวที่ผู้เรียนใหม่เข้าระบบได้ เพราะบัญชีที่ผู้ดูแลสร้างให้
+ * ไม่มีรหัสผ่านที่ใครรู้เลย (เซิร์ฟเวอร์สุ่มค่าทิ้งไว้) ตั้งเสร็จแล้วจะถูกพาไป
+ * ลงทะเบียน MFA ต่อทันทีด้วยด่านเดิมใน startSession() ไม่ต้องเขียนขั้นตอนซ้ำ
+ */
+async function renderInviteSetup(token) {
+  const lw = $('#login-wrap');
+  lw.hidden = false;
+  $('#app').hidden = true;
+  lw.innerHTML = loginShell('<h1>กำลังตรวจสอบลิงก์...</h1>');
+
+  const info = await auth.inviteInfo(token);
+  if (!info.ok) {
+    lw.innerHTML = loginShell(`
+      <h1>ลิงก์ใช้ไม่ได้</h1>
+      <div class="login-err">${esc(info.msg)}</div>
+      <p class="sub" style="margin-top:14px">ขอลิงก์ใหม่จากผู้ดูแลระบบ แล้วกดจากอีเมลฉบับล่าสุดเท่านั้น</p>
+      <button class="btn ghost block" id="to-login" style="margin-top:12px">ไปหน้าเข้าสู่ระบบ</button>`);
+    $('#to-login').addEventListener('click', () => { location.hash = '#/'; renderLogin(); });
+    return;
+  }
+
+  const isReset = info.kind === 'reset';
+  const draw = (err = '') => {
+    lw.innerHTML = loginShell(`
+      <h1>${isReset ? 'ตั้งรหัสผ่านใหม่' : 'ยินดีต้อนรับสู่ ASD ACADEMY'}</h1>
+      <p class="sub">สวัสดีครับคุณ <b>${esc(info.display)}</b><br>
+        ตั้งรหัสผ่านของคุณเอง — ผู้ดูแลระบบจะไม่เห็นรหัสนี้</p>
+      <div class="setup-who">
+        <span class="setup-who-cap">ชื่อผู้ใช้</span>
+        <span class="setup-who-val">${esc(info.username)}</span>
+      </div>
+      ${err ? `<div class="login-err">${esc(err)}</div>` : ''}
+      <form id="setup-form">
+        <div class="fld"><label>รหัสผ่านใหม่</label>
+          <input id="s-pass" type="password" autocomplete="new-password"
+            placeholder="อย่างน้อย ${info.minPassword} ตัวอักษร"></div>
+        <div class="fld"><label>พิมพ์รหัสผ่านอีกครั้ง</label>
+          <input id="s-pass2" type="password" autocomplete="new-password"></div>
+        <button class="btn primary block" type="submit" style="margin-top:6px">ตั้งรหัสผ่านและเข้าใช้งาน</button>
+      </form>
+      ${info.requireMfa ? `<div class="hint-box" style="margin-top:14px">
+        📱 <b>เตรียมมือถือไว้ด้วย</b> — ขั้นถัดไปคือลงทะเบียนยืนยันสองขั้นตอน
+        ติดตั้งแอป authenticator ไว้ก่อน เช่น Google Authenticator, Microsoft Authenticator หรือ Authy
+      </div>` : ''}`);
+
+    $('#setup-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const p1 = $('#s-pass').value, p2 = $('#s-pass2').value;
+      if (p1.length < info.minPassword) return draw(`รหัสผ่านต้องยาวอย่างน้อย ${info.minPassword} ตัวอักษร`);
+      if (p1 !== p2) return draw('รหัสผ่านทั้งสองช่องไม่ตรงกัน');
+      const btn = $('#setup-form button[type="submit"]');
+      btn.disabled = true; btn.textContent = 'กำลังบันทึก...';
+
+      // มีคนอื่นล็อกอินค้างอยู่ในเบราว์เซอร์นี้ — ออกให้ก่อน ไม่งั้นคุกกี้สองใบจะทับกัน
+      if (auth.current && auth.current.username !== info.username) await auth.logout();
+
+      const r = await auth.inviteClaim(token, p1);
+      if (!r.ok) { btn.disabled = false; return draw(r.msg); }
+      // บัญชีที่เปิด MFA ไว้แล้ว เซิร์ฟเวอร์ไม่ให้เซสชันมา ต้องล็อกอินใหม่ให้ครบสองขั้น
+      if (r.mfaRequired) {
+        toast('ตั้งรหัสผ่านใหม่แล้ว — เข้าสู่ระบบด้วยรหัสใหม่และรหัสจากแอป', 'ok');
+        location.hash = '#/';
+        loginMode = 'login';
+        return renderLogin();
+      }
+      location.hash = '#/';
+      toast('ตั้งรหัสผ่านเรียบร้อย', 'ok');
+      await startSession();          // ด่าน MFA ใน startSession จะพาไปลงทะเบียนต่อเอง
+    });
+    $('#s-pass').focus();
+  };
+  draw();
+}
+
 /**
  * ขั้นที่สองของการล็อกอิน — ขอรหัส 6 หลักจากแอป authenticator
  * ใช้โครงเดียวกับหน้าล็อกอิน (กรอบสองแผงเดิม) เปลี่ยนแค่เนื้อในแผงขวา
@@ -445,10 +535,11 @@ async function startSession() {
   $('#app').hidden = false;
   // ยังใช้รหัสที่ผู้ดูแลตั้งให้อยู่ — เซิร์ฟเวอร์ปฏิเสธทุกเส้นทางอยู่แล้ว
   // จึงต้องพาไปหน้าเปลี่ยนรหัสก่อน ไม่ใช่แค่เตือนแล้วปล่อยให้กดต่อจนเจอ error
+  // ตัวบังคับจริงอยู่ใน gateBeforeRoute() ซึ่งทำงานทุกครั้งที่เปลี่ยนหน้า ไม่ใช่แค่ตรงนี้
   if (auth.current.mustChange && !auth.isLocal) {
-    location.hash = '#/account';
-    route();
     toast('ต้องตั้งรหัสผ่านใหม่ก่อน จึงจะเข้าใช้งานส่วนอื่นได้', 'bad');
+    if ((location.hash || '') === '#/account') { route(); return; }
+    location.hash = '#/account';
     return;
   }
   // บังคับลงทะเบียน MFA — ต้องอยู่หลังด่านเปลี่ยนรหัส เพราะบัญชีใหม่ติดทั้งสองอย่าง
@@ -2217,6 +2308,15 @@ function vAdminUser(username) {
 }
 
 // ---------------- ADMIN · จัดการผู้ใช้ ----------------
+/**
+ * ลิงก์ที่เพิ่งออกให้ผู้ใช้คนล่าสุด
+ *
+ * เก็บไว้นอกฟังก์ชันเพราะหลังสร้างบัญชีต้องเรนเดอร์ตารางใหม่ (ไม่งั้นคนที่เพิ่งเพิ่มไม่โผล่)
+ * แต่การเรนเดอร์ใหม่ล้าง DOM เดิมทิ้งทั้งก้อน ลิงก์ที่โชว์อยู่จะหายไปด้วย
+ * ซึ่งอันตราย เพราะถ้าส่งอีเมลไม่สำเร็จ ลิงก์นั้นคือทางเดียวที่เหลือ และออกใหม่ก็ทับของเก่า
+ */
+let lastInvite = null;
+
 function vAdminUsers() {
   if (!auth.isAdmin) { location.hash = '#/'; return; }
   crumbs([{ t: 'หน้าหลัก', href: '#/' }, { t: 'ผู้ดูแลระบบ', href: '#/admin' }, { t: 'จัดการผู้ใช้' }]);
@@ -2241,17 +2341,35 @@ function vAdminUsers() {
     ${adminTabs('#/admin/users')}
 
     <div class="card" style="margin-bottom:16px">
-      <h3 style="margin:0 0 12px;font-size:15px">เพิ่มผู้ใช้ใหม่</h3>
+      <h3 style="margin:0 0 4px;font-size:15px">เพิ่มผู้ใช้ใหม่</h3>
+      <p class="muted" style="margin:0 0 12px;font-size:12.3px">
+        ระบบจะส่งอีเมลให้ผู้เรียน<b>ตั้งรหัสผ่านและลงทะเบียน MFA เอง</b> —
+        ไม่มีใครรู้รหัสผ่านของผู้เรียนเลยแม้แต่ผู้ดูแลระบบ
+      </p>
       <div class="row" style="align-items:flex-end;gap:12px">
         <div class="fld" style="margin:0;flex:1;min-width:140px"><label>ชื่อผู้ใช้</label><input id="n-user" placeholder="a-z 0-9"></div>
         <div class="fld" style="margin:0;flex:1;min-width:140px"><label>ชื่อที่แสดง</label><input id="n-display" placeholder="ชื่อ-นามสกุล"></div>
-        <div class="fld" style="margin:0;flex:1;min-width:160px"><label>อีเมล</label><input id="n-email" type="email" placeholder="name@company.co.th"></div>
+        <div class="fld" style="margin:0;flex:1.3;min-width:180px"><label>อีเมล</label><input id="n-email" type="email" placeholder="name@company.co.th"></div>
         <div class="fld" style="margin:0;flex:1;min-width:120px"><label>รหัสพนักงาน</label><input id="n-emp" placeholder="EMP-00123"></div>
-        <div class="fld" style="margin:0;flex:1;min-width:130px"><label>รหัสผ่าน</label><input id="n-pass" type="text" placeholder="อย่างน้อย 8 ตัว"></div>
         <div class="fld" style="margin:0;min-width:110px"><label>บทบาท</label>
           <select id="n-role"><option value="user">user</option><option value="admin">admin</option></select></div>
-        <button class="btn primary" id="n-add">เพิ่ม</button>
+        <button class="btn primary" id="n-add">สร้างและส่งลิงก์</button>
       </div>
+
+      <details class="adm-alt">
+        <summary>ตั้งรหัสผ่านให้เองแทน (ใช้เมื่อผู้เรียนไม่มีอีเมล)</summary>
+        <div class="row" style="align-items:flex-end;gap:12px;margin-top:10px">
+          <div class="fld" style="margin:0;flex:1;min-width:180px"><label>รหัสผ่านเริ่มต้น</label>
+            <input id="n-pass" type="text" placeholder="อย่างน้อย 8 ตัว"></div>
+          <button class="btn ghost" id="n-add-pass">สร้างด้วยรหัสนี้</button>
+        </div>
+        <div class="note warn" style="margin-top:10px">
+          ทางนี้ผู้ดูแลจะรู้รหัสผ่านของผู้เรียน และรหัสต้องเดินทางผ่านช่องทางอื่น (แชต/ปากเปล่า)
+          ซึ่งตรวจสอบย้อนหลังไม่ได้ — ใช้เท่าที่จำเป็น ผู้เรียนยังถูกบังคับให้เปลี่ยนรหัสตอนเข้าครั้งแรกอยู่ดี
+        </div>
+      </details>
+
+      <div id="n-result"></div>
     </div>
 
     <h2 class="sec">ผู้ใช้ทั้งหมด (${users.length})</h2>
@@ -2269,8 +2387,9 @@ function vAdminUsers() {
         ${u.email ? esc(u.email) : '<span class="muted">— ยังไม่ได้ใส่ —</span>'}
         <div class="muted" style="font-family:var(--mono);font-size:10.5px">${u.empId ? esc(u.empId) : '—'}</div></td>
       <td><span class="pill ${u.role === 'admin' ? 'acc' : ''}">${u.role}</span></td>
-      <td>${u.mfaEnabled ? '<span class="pill ok" title="เปิดการยืนยันสองขั้นตอนอยู่">🔐 เปิด</span>'
-        : '<span class="muted" style="font-size:11.5px">ปิด</span>'}</td>
+      <td>${u.invite ? `<span class="pill warn" title="ส่งลิงก์ไปแล้วแต่ยังไม่มีใครเปิด — หมดอายุ ${esc(new Date(u.invite.expiresAt).toLocaleString('th-TH'))}">✉️ รอตั้งรหัส</span>`
+        : u.mfaEnabled ? '<span class="pill ok" title="เปิดการยืนยันสองขั้นตอนอยู่">🔐 เปิด</span>'
+          : '<span class="muted" style="font-size:11.5px">ปิด</span>'}</td>
       <td style="font-family:var(--mono)">${s.xp}</td>
       <td style="font-family:var(--mono)">${s.quiz}/${quizTotal()}</td>
       <td style="font-family:var(--mono)">${s.labs}${s.certs ? ` · 🏅${s.certs}` : ''}</td>
@@ -2300,11 +2419,17 @@ function vAdminUsers() {
           <button class="btn primary" data-act="save" data-u="${u.username}">บันทึก</button>
           <button class="btn ghost" data-act="cancel" data-u="${u.username}">ยกเลิก</button>
         </div>
+        <div class="row" style="margin-top:10px;gap:10px;align-items:center">
+          <span class="muted" style="font-size:12.3px">✉️ ส่งลิงก์ให้เจ้าตัวตั้งรหัสผ่านใหม่เอง —
+            ใช้แทนการตั้งรหัสให้แล้วบอกกันปากเปล่า</span>
+          <button class="btn sm primary" data-act="invite" data-u="${u.username}">ส่งลิงก์ตั้งรหัส</button>
+        </div>
         ${u.mfaEnabled ? `<div class="row" style="margin-top:10px;gap:10px;align-items:center">
           <span class="muted" style="font-size:12.3px">🔐 เปิดการยืนยันสองขั้นตอนอยู่ —
             รีเซ็ตเมื่อผู้เรียนเปลี่ยนมือถือหรือทำเครื่องหาย</span>
           <button class="btn sm danger" data-act="mfareset" data-u="${u.username}">รีเซ็ต MFA</button>
         </div>` : ''}
+        <div class="inv-out" data-out="${u.username}"></div>
       </td></tr>`;
   }).join('')}
       </table>
@@ -2322,14 +2447,68 @@ function vAdminUsers() {
 
   goHooks();      // แท็บด้านบน (ภาพรวม / จัดการผู้ใช้ / จัดการเนื้อหา) ใช้ [data-go] เหมือนหน้าอื่น
 
+  /**
+   * กล่องแสดงลิงก์ที่เพิ่งออก — โชว์เสมอ ไม่ใช่เฉพาะตอนส่งเมลพลาด
+   * เครือข่ายปิดที่ไม่มี SMTP ต้องมีทางคัดลอกไปส่งเองทาง LINE/แชตภายใน
+   * ไม่งั้นฟีเจอร์นี้ใช้ไม่ได้เลยในที่ที่ตั้งใจเอาไปใช้
+   */
+  const inviteBox = (inv, who) => `
+    <div class="inv-card ${inv.emailed ? 'ok' : 'warn'}">
+      <div class="inv-head">
+        ${inv.emailed
+    ? `✅ ส่งอีเมลถึง <b>${esc(who)}</b> แล้ว`
+    : `⚠️ ยังส่งอีเมลไม่ได้ — ${esc(inv.mailError || 'ไม่ได้ตั้งค่าเซิร์ฟเวอร์อีเมล')}`}
+      </div>
+      <div class="inv-sub">ลิงก์ใช้ได้ครั้งเดียว · หมดอายุ ${esc(new Date(inv.expiresAt).toLocaleString('th-TH'))}
+        ${inv.emailed ? '' : ' — คัดลอกลิงก์นี้ส่งให้เจ้าตัวเอง'}</div>
+      <div class="inv-link"><code>${esc(inv.url)}</code>
+        <button class="btn sm ghost" data-copy="${esc(inv.url)}">คัดลอก</button></div>
+    </div>`;
+
+  const wireCopy = (root) => root.querySelectorAll('[data-copy]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(b.dataset.copy); toast('คัดลอกลิงก์แล้ว', 'ok'); }
+      catch { toast('คัดลอกไม่สำเร็จ — ลากคลุมแล้วกด Ctrl+C แทน', 'bad'); }
+    }));
+
+  const newFields = () => ({
+    username: String($('#n-user').value || '').trim().toLowerCase(),
+    display: $('#n-display').value.trim(),
+    email: $('#n-email').value.trim(),
+    empId: $('#n-emp').value.trim(),
+    role: $('#n-role').value,
+  });
+
+  // เรนเดอร์ตารางใหม่ทุกครั้งหลังสร้างบัญชี ลิงก์ล่าสุดจึงต้องถูกวางกลับเข้ามาเอง
+  if (lastInvite) {
+    const box = $('#n-result');
+    box.innerHTML = inviteBox(lastInvite.inv, lastInvite.who);
+    wireCopy(box);
+  }
+
+  // ทางหลัก — ไม่ส่งรหัสผ่านไปเลย เซิร์ฟเวอร์จะสุ่มค่าที่ไม่มีใครรู้แล้วออกลิงก์แทน
   $('#n-add').addEventListener('click', async () => {
-    const un = String($('#n-user').value || '').trim().toLowerCase();
-    const r = await auth.register(un, $('#n-pass').value, $('#n-display').value.trim(), $('#n-role').value);
+    const f = newFields();
+    if (!f.email) return toast('ต้องใส่อีเมล — หรือเปิดหัวข้อด้านล่างเพื่อตั้งรหัสผ่านให้เอง', 'bad');
+    const btn = $('#n-add'); btn.disabled = true; btn.textContent = 'กำลังส่ง...';
+    const r = await auth.adminInviteUser(f);
+    btn.disabled = false; btn.textContent = 'สร้างและส่งลิงก์';
     if (!r.ok) return toast(r.msg, 'bad');
-    // อีเมลกับรหัสพนักงานตั้งต่อจากตอนสร้างเสร็จ เพราะเส้นทางสมัครรับแค่สามอย่างหลัก
-    const email = $('#n-email').value.trim(), empId = $('#n-emp').value.trim();
-    if (email || empId) {
-      const p = await auth.adminUpdateProfile(un, { email, empId });
+
+    toast(r.invite?.emailed ? 'สร้างบัญชีและส่งอีเมลแล้ว' : 'สร้างบัญชีแล้ว — ส่งอีเมลไม่สำเร็จ',
+      r.invite?.emailed ? 'ok' : 'bad');
+    // เก็บลิงก์ไว้ก่อนเรนเดอร์ใหม่ แล้วให้ vAdminUsers() วางกลับเข้ามาให้เอง
+    lastInvite = r.invite ? { inv: r.invite, who: f.email } : null;
+    vAdminUsers();
+  });
+
+  // ทางสำรอง — ผู้ดูแลตั้งรหัสให้เอง ใช้เมื่อผู้เรียนไม่มีอีเมล
+  $('#n-add-pass').addEventListener('click', async () => {
+    const f = newFields();
+    const r = await auth.register(f.username, $('#n-pass').value, f.display, f.role);
+    if (!r.ok) return toast(r.msg, 'bad');
+    if (f.email || f.empId) {
+      const p = await auth.adminUpdateProfile(f.username, { email: f.email, empId: f.empId });
       if (!p.ok) toast(`สร้างบัญชีแล้ว แต่บันทึกอีเมล/รหัสพนักงานไม่สำเร็จ: ${p.msg}`, 'bad');
     }
     toast('เพิ่มผู้ใช้แล้ว', 'ok'); vAdminUsers();
@@ -2342,6 +2521,21 @@ function vAdminUsers() {
     const un = b.dataset.u, act = b.dataset.act;
     if (act === 'edit') { const r = editRow(un); r.hidden = !r.hidden; if (!r.hidden) field(un, 'display').focus(); return; }
     if (act === 'cancel') { editRow(un).hidden = true; return; }
+    if (act === 'invite') {
+      // อ่านอีเมลจากช่องที่เปิดแก้อยู่ ไม่ใช่จากค่าที่โหลดมาตอนแรก
+      // ผู้ดูแลมักพิมพ์อีเมลแล้วกดส่งลิงก์เลยโดยยังไม่กดบันทึก
+      const email = (field(un, 'email')?.value || '').trim();
+      b.disabled = true; b.textContent = 'กำลังส่ง...';
+      const r = await auth.adminSendInvite(un, email);
+      b.disabled = false; b.textContent = 'ส่งลิงก์ตั้งรหัส';
+      if (!r.ok) return toast(r.msg, 'bad');
+      toast(r.invite.emailed ? `ส่งลิงก์ไปที่ ${email} แล้ว` : 'ออกลิงก์แล้ว แต่ส่งอีเมลไม่สำเร็จ',
+        r.invite.emailed ? 'ok' : 'bad');
+      const out = view().querySelector(`[data-out="${CSS.escape(un)}"]`);
+      out.innerHTML = inviteBox(r.invite, email);
+      wireCopy(out);
+      return;
+    }
     if (act === 'save') {
       b.disabled = true;
       const patch = {
@@ -2783,8 +2977,40 @@ function vNotFound() {
 }
 
 // ---------------- ROUTER ----------------
+/**
+ * ด่านที่ต้องผ่านก่อนเข้าหน้าใดก็ได้ — คืน true แปลว่าถูกสกัดไว้แล้ว อย่าเรนเดอร์ต่อ
+ *
+ * เดิมด่านอยู่ใน startSession() ที่เดียว ซึ่งทำงานครั้งเดียวตอนล็อกอิน
+ * พอตั้ง hash ไป #/account แล้วก็จบ — ผู้ใช้กดเมนูอื่นต่อได้ทันที เพราะ route()
+ * ที่ถูกเรียกจาก hashchange ไม่เคยตรวจอะไรเลย ด่านจึงเป็นแค่การ "พาไป" ไม่ใช่ "บังคับ"
+ * ฝั่งเซิร์ฟเวอร์ปฏิเสธ API อยู่แล้ว แต่บทเรียนส่วนใหญ่มากับตัวเว็บ จึงเปิดดูได้โดยไม่ต้องยิง API
+ */
+function gateBeforeRoute() {
+  if (!auth.current || auth.isLocal) return false;
+
+  if (auth.current.mustChange) {
+    if ((location.hash || '').replace(/^#\/?/, '').split('/')[0] === 'account') return false;
+    toast('ต้องตั้งรหัสผ่านใหม่ก่อน จึงจะเข้าใช้งานส่วนอื่นได้', 'bad');
+    location.hash = '#/account';     // hashchange จะเรียก route() ซ้ำเอง
+    return true;
+  }
+  // ยังไม่ได้ลงทะเบียน MFA ทั้งที่เซิร์ฟเวอร์บังคับ — กลับไปหน้าลงทะเบียน ไม่ใช่ปล่อยเข้า
+  if (requireMfa && !auth.current.mfaEnabled) { renderMfaEnrollGate(); return true; }
+  return false;
+}
+
+/** ลิงก์ตั้งรหัสผ่านจากอีเมล — รูปแบบเดียวกับที่ประกอบไว้ฝั่งเซิร์ฟเวอร์ */
+const SETUP_HASH = /^#\/setup\/([A-Za-z0-9_-]{10,200})$/;
+
 function route() {
+  // ต้องเป็นอย่างแรกสุด ก่อนทั้งด่านล็อกอินและด่านบังคับเปลี่ยนรหัส
+  // คนที่เปิดแอปค้างอยู่แล้ววางลิงก์ลงแถบที่อยู่ จะเป็นแค่ hashchange ไม่ใช่โหลดหน้าใหม่
+  // โค้ดที่บูตจึงไม่ทำงาน ถ้าไม่ดักตรงนี้ด้วยจะตกไปหน้า "ไม่พบหน้าที่ต้องการ"
+  const setupTok = (location.hash || '').match(SETUP_HASH);
+  if (setupTok && !auth.isLocal) return renderInviteSetup(setupTok[1]);
+
   if (!auth.current) return renderLogin();
+  if (gateBeforeRoute()) return;
   const parts = (location.hash.replace(/^#\/?/, '') || '').split('/').filter(Boolean);
   window.scrollTo(0, 0);
   refreshChrome();
@@ -2805,7 +3031,7 @@ function route() {
     case 'terminal': return vTerminal();
     case 'progress': return vProgress();
     case 'certificate': return vCertificate();
-    case 'account': return vAccount();
+    case 'account': lastInvite = null; return vAccount();
     case 'admin':
       if (parts[1] === 'users') return vAdminUsers();
       if (parts[1] === 'user') return vAdminUser(decodeURIComponent(parts[2] || ''));
@@ -2839,6 +3065,11 @@ registerServiceWorker(() => toast('มีเวอร์ชันใหม่ข
   serverUsers = info ? info.users : null;
   openRegister = !info || info.openRegister !== false;
   requireMfa = !!(info && info.requireMfa);
+  // ลิงก์จากอีเมลต้องมาก่อนเสมอ — ถึงจะมีใครล็อกอินค้างอยู่ในเบราว์เซอร์นี้ก็ตาม
+  // (เครื่องที่ใช้ร่วมกันในห้องอบรมเจอบ่อย) ไม่งั้นคนที่กดลิงก์จะเด้งเข้าบัญชีคนอื่น
+  const setup = (location.hash || '').match(SETUP_HASH);
+  if (setup && !auth.isLocal) return renderInviteSetup(setup[1]);
+
   if (auth.current) await startSession();
   else renderLogin();
 })();

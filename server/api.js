@@ -2,13 +2,16 @@
 //  REST API — ทุกเส้นทางอยู่ใต้ /api
 //  ผู้ใช้ทั่วไปแก้ได้เฉพาะของตัวเอง · admin เห็นและจัดการได้ทุกคน
 // ============================================================
+import { randomBytes } from 'node:crypto';
 import { users, sessions, progress, content } from './db.js';
 import {
   register, login, loginMfa, changePassword, removeUser, publicUser,
   currentUser, sessionCookie, clearCookie, isSecureRequest,
-  updateProfile, startMfaSetup, enableMfa, disableMfa,
-  SESSION_TTL, USERNAME_RE, MIN_PASSWORD,
+  updateProfile, startMfaSetup, enableMfa, disableMfa, createSessionFor,
+  SESSION_TTL, USERNAME_RE, MIN_PASSWORD, EMAIL_RE,
 } from './auth.js';
+import { issueInvite, readInvite, claimInvite, pendingInvite, mailInvite, INVITE_TTL_HOURS } from './invites.js';
+import { mailerReady } from './mailer.js';
 
 // เปิดให้คนนอกสมัครเองได้ไหม — ตั้ง LC_OPEN_REGISTER=0 เมื่อเอาขึ้นอินเทอร์เน็ตแล้วอยากให้ admin เป็นคนสร้างบัญชีเท่านั้น
 export const OPEN_REGISTER = process.env.LC_OPEN_REGISTER !== '0';
@@ -33,6 +36,47 @@ const clientIp = (req) => {
   }
   return req.socket?.remoteAddress || null;
 };
+
+/**
+ * ที่อยู่เว็บที่ใช้ประกอบลิงก์ในอีเมล
+ *
+ * ตั้ง LC_BASE_URL ไว้เสมอเมื่อขึ้นอินเทอร์เน็ตจริง — ถ้าไม่ตั้งต้องเดาจากหัว Host
+ * ซึ่งผู้เรียกเป็นคนกำหนด ใครยิงคำขอพร้อม Host ปลอมได้ ก็พาลิงก์ในจดหมาย
+ * ไปโผล่ที่เว็บของเขาแทน (ผู้รับกดแล้วมอบรหัสผ่านให้เขาตรง ๆ)
+ */
+function baseUrl(req) {
+  const set = String(process.env.LC_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (set) return set;
+  const host = String(req.headers.host || 'localhost');
+  const proto = process.env.LC_TRUST_PROXY === '1'
+    ? String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() || 'http'
+    : (isSecureRequest(req) ? 'https' : 'http');
+  return `${proto}://${host}`;
+}
+
+const inviteUrl = (req, token) => `${baseUrl(req)}/#/setup/${token}`;
+
+/**
+ * จำกัดการเดาโทเคนรายไอพี — โทเคนยาว 32 ไบต์สุ่ม เดาไม่ติดอยู่แล้ว
+ * แต่ไม่มีเพดานเลยแปลว่าใครก็ยิงหมื่นครั้งต่อวินาทีใส่เซิร์ฟเวอร์ได้ฟรี ๆ
+ */
+const inviteTries = new Map();
+const INVITE_TRY_MAX = 20;
+const INVITE_TRY_MS = 10 * 60 * 1000;
+
+function inviteThrottled(ip) {
+  if (!ip) return false;
+  const now = Date.now();
+  for (const [k, v] of inviteTries) if (now - v.at > INVITE_TRY_MS) inviteTries.delete(k);
+  const f = inviteTries.get(ip);
+  return !!f && f.count >= INVITE_TRY_MAX;
+}
+function noteInviteTry(ip) {
+  if (!ip) return;
+  const f = inviteTries.get(ip);
+  if (f && Date.now() - f.at <= INVITE_TRY_MS) { f.count += 1; f.at = Date.now(); }
+  else inviteTries.set(ip, { count: 1, at: Date.now() });
+}
 
 // เส้นทางที่ยังเรียกได้ทั้งที่ยังไม่ได้เปลี่ยนรหัสเริ่มต้น
 const ALLOW_WHILE_LOCKED = new Set(['auth/me', 'auth/password', 'auth/logout', 'health']);
@@ -159,6 +203,34 @@ export default async function api(req, res, pathname) {
 
   const route = parts.join('/');
 
+  // ---------------- ลิงก์เชิญ / ตั้งรหัสผ่านใหม่ (ไม่ต้องล็อกอิน) ----------------
+  // วางไว้ก่อนด่านบังคับเปลี่ยนรหัสและด่าน MFA ตั้งใจ — คนที่ถือลิงก์ยังเข้าระบบไม่ได้
+  // ถ้าวางไว้หลังด่าน ผู้ใช้ที่ล็อกอินค้างอยู่แล้วติดด่านจะเปิดลิงก์ของตัวเองไม่ได้
+  if (parts[0] === 'invite' && parts[1]) {
+    const ip = clientIp(req);
+    if (inviteThrottled(ip)) return json(res, 429, { error: 'ลองเปิดลิงก์บ่อยเกินไป — รอสักครู่แล้วลองใหม่' });
+    const token = String(parts[1]);
+
+    if (method === 'GET') {
+      const r = readInvite(token);
+      if (!r.ok) { noteInviteTry(ip); return json(res, 404, { error: r.msg }); }
+      return json(res, 200, { invite: r, requireMfa: REQUIRE_MFA });
+    }
+    if (method === 'POST') {
+      const r = claimInvite(token, body.password);
+      if (!r.ok) { noteInviteTry(ip); return json(res, 400, { error: r.msg }); }
+      // บัญชีที่เปิด MFA ไว้แล้ว (เช่นลืมรหัสแล้วขอลิงก์ใหม่) ห้ามข้ามขั้นที่สอง
+      // ไม่งั้นใครเข้าถึงอีเมลได้ ก็ยึดบัญชีได้โดยไม่ต้องมีมือถือของเจ้าของเลย
+      if (r.user && r.user.mfaEnabled) {
+        return json(res, 200, { ok: true, user: r.user, mfaRequired: true });
+      }
+      const sess = createSessionFor(r.username);
+      return json(res, 200, { ok: true, user: sess.user },
+        { 'Set-Cookie': sessionCookie(sess.token, sess.ttl, isSecureRequest(req)) });
+    }
+    return json(res, 404, { error: 'ไม่พบเส้นทางนี้' });
+  }
+
   // บังคับเปลี่ยนรหัสที่ "เซิร์ฟเวอร์" ไม่ใช่แค่ที่หน้าจอ — ไม่งั้นข้ามได้ด้วยการยิง API ตรง
   if (me && me.mustChange && !ALLOW_WHILE_LOCKED.has(route)) {
     return json(res, 403, { error: 'ต้องตั้งรหัสผ่านใหม่ก่อนจึงจะใช้งานส่วนอื่นได้', code: 'must_change' });
@@ -280,17 +352,50 @@ export default async function api(req, res, pathname) {
             quizPassed: Object.values(p.quiz || {}).filter((q) => q.passed).length,
             // ส่งก้อนความคืบหน้ามาด้วย เพื่อให้หน้า admin คำนวณใบประกาศได้โดยไม่ต้องยิงรายคน
             progress: prog[u.username] || null,
+            // ลิงก์ที่ออกไปแล้วแต่ยังไม่มีใครเปิด — ผู้ดูแลจะได้รู้ว่าใครยังค้างอยู่
+            invite: pendingInvite(u.username),
           };
         }),
+        mailer: mailerReady(),
+        inviteTtlHours: INVITE_TTL_HOURS,
       });
     }
     if (parts[1] === 'users' && method === 'POST') {
+      const email = String(body.email || '').trim();
+      // ไม่ส่งรหัสผ่านมา = ให้เจ้าตัวตั้งเองผ่านลิงก์ ซึ่งเป็นทางที่ควรใช้เป็นปกติ
+      const byInvite = !body.password;
+      if (byInvite && !email) return json(res, 400, { error: 'ต้องใส่อีเมล หรือไม่ก็ตั้งรหัสผ่านให้เอง' });
+      if (email && !EMAIL_RE.test(email)) return json(res, 400, { error: 'รูปแบบอีเมลไม่ถูกต้อง' });
+
       const r = register({
-        username: body.username, password: body.password,
+        username: body.username,
+        // บัญชีที่รอลิงก์ต้องมีรหัสผ่านในฐานอยู่ดี (คอลัมน์ hash ห้ามว่าง)
+        // จึงยัดค่าสุ่มที่ไม่มีใครรู้ลงไป — ไม่ใช่ค่าคงที่ ไม่ใช่ค่าว่าง และไม่เคยถูกส่งออกไปไหน
+        password: byInvite ? randomBytes(32).toString('base64url') : body.password,
         display: body.display, role: body.role === 'admin' ? 'admin' : 'user',
         mustChange: 1,   // รหัสที่ผู้ดูแลตั้งให้ ผู้ดูแลก็รู้ — ต้องให้เจ้าตัวเปลี่ยนก่อนใช้งาน
       });
-      return r.ok ? json(res, 201, { user: r.user }) : json(res, 400, { error: r.msg });
+      if (!r.ok) return json(res, 400, { error: r.msg });
+
+      const uname = r.user.username;
+      if (email || body.empId) {
+        const p = updateProfile(uname, { email, empId: String(body.empId || '') });
+        if (!p.ok) return json(res, 400, { error: p.msg });
+      }
+      if (!byInvite) return json(res, 201, { user: publicUser(users.get(uname)) });
+
+      const inv = issueInvite(uname, { kind: 'invite', sentTo: email });
+      const url = inviteUrl(req, inv.token);
+      const sent = await mailInvite({
+        to: email, display: r.user.display, username: uname, url,
+        expiresAt: inv.expiresAt, kind: 'invite',
+      });
+      // ส่งลิงก์กลับไปให้ผู้ดูแลเสมอ ไม่ใช่เฉพาะตอนส่งเมลพลาด
+      // เครือข่ายปิดที่ไม่มี SMTP ต้องมีทางส่งต่อด้วยมือ ไม่งั้นฟีเจอร์นี้ใช้ไม่ได้เลย
+      return json(res, 201, {
+        user: publicUser(users.get(uname)),
+        invite: { url, expiresAt: inv.expiresAt, emailed: sent.ok, mailError: sent.ok ? null : sent.msg },
+      });
     }
 
     const target = parts[2] ? String(parts[2]).toLowerCase() : null;
@@ -324,6 +429,27 @@ export default async function api(req, res, pathname) {
         const r = removeUser(target);
         return r.ok ? json(res, 200, { ok: true }) : json(res, 400, { error: r.msg });
       }
+    }
+
+    // ส่งลิงก์ตั้งรหัสผ่านใหม่ให้ผู้ใช้ที่มีอยู่แล้ว — ใช้แทนการตั้งรหัสให้แล้วบอกปากเปล่า
+    if (parts[1] === 'invite' && target && method === 'POST') {
+      const row = users.get(target);
+      if (!row) return json(res, 404, { error: 'ไม่พบผู้ใช้' });
+      const email = String(body.email || row.email || '').trim();
+      if (!email) return json(res, 400, { error: 'ผู้ใช้รายนี้ยังไม่มีอีเมล — ใส่อีเมลให้ก่อน' });
+      if (!EMAIL_RE.test(email)) return json(res, 400, { error: 'รูปแบบอีเมลไม่ถูกต้อง' });
+
+      const inv = issueInvite(target, { kind: 'reset', sentTo: email });
+      if (!inv.ok) return json(res, 400, { error: inv.msg });
+      const url = inviteUrl(req, inv.token);
+      const sent = await mailInvite({
+        to: email, display: row.display || target, username: target, url,
+        expiresAt: inv.expiresAt, kind: 'reset',
+      });
+      return json(res, 200, {
+        ok: true,
+        invite: { url, expiresAt: inv.expiresAt, emailed: sent.ok, mailError: sent.ok ? null : sent.msg },
+      });
     }
 
     if (parts[1] === 'progress' && target) {

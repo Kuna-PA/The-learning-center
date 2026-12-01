@@ -999,3 +999,32 @@ table.adm tr:hover td{background:var(--panel-2)}
   .jl-defeat .jl-strike{right:auto;left:50%;transform:translate(-50%,-115%);opacity:1}
 }
 @media (max-width:640px){ .jl-defeat .jl-strike{width:200px} }
+
+/* ---------- ลิงก์เชิญ / ตั้งรหัสผ่านเองจากอีเมล ---------- */
+
+/* ชื่อผู้ใช้บนหน้าตั้งรหัสผ่าน — ผู้เรียนต้องจำไปใช้ล็อกอินครั้งต่อไป จึงต้องเด่นกว่าข้อความทั่วไป */
+.setup-who{display:flex;align-items:center;justify-content:center;gap:10px;margin:0 0 16px;
+  padding:9px 14px;background:var(--bg-2);border:1px solid var(--line);border-radius:9px}
+.setup-who-cap{font-size:11.5px;color:var(--txt-mute)}
+.setup-who-val{font-family:var(--mono);font-size:14px;font-weight:600;letter-spacing:.3px}
+
+/* ทางสำรอง "ตั้งรหัสให้เอง" — เก็บพับไว้ เพราะไม่ใช่ทางที่อยากให้ใช้เป็นปกติ */
+.adm-alt{margin-top:14px;border-top:1px solid var(--line);padding-top:12px}
+.adm-alt>summary{cursor:pointer;font-size:12.5px;color:var(--txt-mute);list-style:none;
+  display:inline-flex;align-items:center;gap:6px;user-select:none}
+.adm-alt>summary::-webkit-details-marker{display:none}
+.adm-alt>summary::before{content:'▸';font-size:10px;transition:transform .15s}
+.adm-alt[open]>summary::before{transform:rotate(90deg)}
+.adm-alt>summary:hover{color:var(--txt)}
+
+/* กล่องลิงก์ที่เพิ่งออก */
+.inv-card{margin-top:14px;padding:12px 14px;border-radius:10px;border:1px solid var(--line);background:var(--bg-2)}
+.inv-card.ok{border-color:rgba(62,207,122,.4);background:rgba(62,207,122,.07)}
+.inv-card.warn{border-color:rgba(251,191,36,.45);background:rgba(251,191,36,.07)}
+.inv-head{font-size:13px;font-weight:600;margin-bottom:3px}
+.inv-sub{font-size:11.8px;color:var(--txt-mute);margin-bottom:9px;line-height:1.6}
+/* ลิงก์ยาวมาก ต้องตัดคำได้ ไม่งั้นดันกล่องจนตารางทั้งแถวเลื่อนออกนอกจอ */
+.inv-link{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.inv-link code{flex:1;min-width:0;font-size:11.3px;word-break:break-all;line-height:1.55;
+  padding:7px 9px;background:var(--bg);border:1px solid var(--line);border-radius:7px}
+.inv-out:empty{display:none}

@@ -56,6 +56,20 @@ db.exec(`
     data       TEXT NOT NULL,
     updated_at INTEGER NOT NULL
   );
+
+  -- ลิงก์เชิญ/ตั้งรหัสใหม่ ที่ส่งไปทางอีเมล
+  -- เก็บเฉพาะ "แฮช" ของโทเคน ไม่เก็บตัวจริง — ฐานข้อมูลรั่วแล้วลิงก์ที่ยังไม่หมดอายุ
+  -- ต้องใช้ยึดบัญชีไม่ได้ ด้วยเหตุผลเดียวกับที่ไม่เก็บรหัสผ่านเป็นข้อความธรรมดา
+  CREATE TABLE IF NOT EXISTS invites (
+    token_hash TEXT PRIMARY KEY,
+    username   TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+    kind       TEXT NOT NULL DEFAULT 'invite',
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used_at    INTEGER,
+    sent_to    TEXT NOT NULL DEFAULT ''
+  );
+  CREATE INDEX IF NOT EXISTS idx_invites_user ON invites(username);
 `);
 
 /**
@@ -101,6 +115,17 @@ const S = {
   deleteUserSessions: q('DELETE FROM sessions WHERE username = ?'),
   purgeSessions: q('DELETE FROM sessions WHERE expires_at < ?'),
 
+  // ---------- invites ----------
+  insertInvite: q(`INSERT INTO invites (token_hash, username, kind, created_at, expires_at, sent_to)
+                   VALUES (?, ?, ?, ?, ?, ?)`),
+  getInvite: q('SELECT * FROM invites WHERE token_hash = ?'),
+  useInvite: q('UPDATE invites SET used_at = ? WHERE token_hash = ? AND used_at IS NULL'),
+  // ออกลิงก์ใหม่ให้ใคร ให้ของเก่าของคนนั้นตายทันที ไม่งั้นลิงก์เก่าที่หลุดไปแล้วยังใช้ได้อยู่
+  killInvites: q('DELETE FROM invites WHERE username = ? AND used_at IS NULL'),
+  latestInvite: q(`SELECT * FROM invites WHERE username = ? AND used_at IS NULL AND expires_at > ?
+                   ORDER BY created_at DESC LIMIT 1`),
+  purgeInvites: q('DELETE FROM invites WHERE expires_at < ?'),
+
   // ---------- progress ----------
   getProgress: q('SELECT data, updated_at FROM progress WHERE username = ?'),
   upsertProgress: q(`INSERT INTO progress (username, data, updated_at) VALUES (?, ?, ?)
@@ -140,6 +165,17 @@ export const sessions = {
   destroy: (token) => S.deleteSession.run(token),
   destroyUser: (username) => S.deleteUserSessions.run(username),
   purge: () => S.purgeSessions.run(Date.now()),
+};
+
+export const invites = {
+  create: ({ tokenHash, username, kind, expiresAt, sentTo = '' }) =>
+    S.insertInvite.run(tokenHash, username, kind, Date.now(), expiresAt, sentTo),
+  get: (tokenHash) => S.getInvite.get(tokenHash) || null,
+  /** ใช้ไปแล้วหนึ่งครั้งคือจบ — คืน true เฉพาะครั้งแรกที่เรียก ป้องกันลิงก์ถูกใช้ซ้ำ */
+  use: (tokenHash) => S.useInvite.run(Date.now(), tokenHash).changes > 0,
+  killFor: (username) => S.killInvites.run(username),
+  latestFor: (username) => S.latestInvite.get(username, Date.now()) || null,
+  purge: () => S.purgeInvites.run(Date.now()),
 };
 
 /** โครงความคืบหน้าเปล่า — ต้องตรงกับ blank() ฝั่ง js/store.js */
