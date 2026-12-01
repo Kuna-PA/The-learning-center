@@ -45,6 +45,14 @@ export function base32Decode(str) {
 export const newSecret = () => base32Encode(randomBytes(20));
 
 /** HOTP (RFC 4226) — ฐานของ TOTP */
+/**
+ * เผื่อนาฬิกาคลาดกี่ช่วง — ค่าเริ่มต้น 0 คือรับเฉพาะรหัสที่โชว์อยู่จริง
+ * ตั้ง LC_MFA_WINDOW=1 ได้ถ้าเครื่องเซิร์ฟเวอร์กับมือถือของผู้เรียนเวลาไม่ตรงกัน
+ */
+const WINDOW = Math.min(2, Math.max(0, parseInt(process.env.LC_MFA_WINDOW || '0', 10) || 0));
+/** วินาทีผ่อนผันหลังเลขเปลี่ยน เผื่อคนกดส่งพอดีจังหวะ */
+const GRACE = Math.min(10, Math.max(0, parseInt(process.env.LC_MFA_GRACE || '5', 10) || 0));
+
 export function hotp(secret, counter, digits = 6) {
   const key = typeof secret === 'string' ? base32Decode(secret) : secret;
   const buf = Buffer.alloc(8);
@@ -64,19 +72,48 @@ export const totp = (secret, { t = Date.now(), step = 30, digits = 6 } = {}) =>
  * ยอมให้คลาดเคลื่อนได้ ±1 ช่วง (รวม 90 วินาที) เผื่อนาฬิกาเครื่องกับมือถือไม่ตรงกัน
  * เทียบแบบ constant-time เพื่อไม่ให้เดารหัสจากเวลาที่ใช้ตอบ
  */
-export function verifyTotp(secret, code, { t = Date.now(), step = 30, digits = 6, window = 1 } = {}) {
+/**
+ * ตรวจรหัสจากแอป
+ *
+ * เดิมยอมรับ ±1 ช่วง (ก่อนหน้า/ปัจจุบัน/ถัดไป) ตามที่ RFC แนะนำไว้กว้าง ๆ
+ * ผลคือรหัสที่หายจากหน้าจอแอปไปแล้วยังใช้เข้าระบบได้อีกเกือบหนึ่งนาที
+ * ซึ่งผู้ใช้เห็นแล้วรู้สึกว่าไม่ปลอดภัย และก็จริงตามนั้น — รหัสที่หมดอายุแล้ว
+ * ไม่ควรใช้ได้อีก
+ *
+ * ตอนนี้ยอมรับเฉพาะ "รหัสที่กำลังโชว์อยู่" เป็นหลัก แล้วผ่อนสองทางเท่าที่จำเป็น
+ *   · grace  — รหัสของช่วงก่อนหน้า ใช้ได้อีกไม่กี่วินาทีหลังเปลี่ยนเลข
+ *              เผื่อคนกดส่งพอดีตอนเลขกำลังเปลี่ยน (ไม่ใช่เผื่อทั้ง 30 วินาที)
+ *   · window — เผื่อนาฬิกาเครื่องกับมือถือไม่ตรงกัน ตั้งได้ที่ LC_MFA_WINDOW
+ *              ค่าเริ่มต้นคือ 0 คือไม่เผื่อเลย
+ *
+ * @param {object} [opt]
+ * @param {number} [opt.window] จำนวนช่วงที่ยอมให้นาฬิกาคลาด (0 = ไม่เผื่อ)
+ * @param {number} [opt.grace]  วินาทีที่รหัสของช่วงก่อนหน้ายังใช้ได้หลังเปลี่ยนเลข
+ */
+export function verifyTotp(secret, code, opt = {}) {
+  const { t = Date.now(), step = 30, digits = 6, grace = GRACE } = opt;
+  const window = opt.window === undefined ? WINDOW : opt.window;
   const given = String(code || '').replace(/\s/g, '');
   if (!new RegExp(`^\\d{${digits}}$`).test(given)) return false;
   const now = Math.floor(t / 1000 / step);
+  const intoStep = Math.floor(t / 1000) % step;       // ผ่านมากี่วินาทีในช่วงปัจจุบัน
   const a = Buffer.from(given);
+
+  const steps = [now];
+  for (let i = 1; i <= window; i++) steps.push(now - i, now + i);
+  if (window === 0 && intoStep < grace) steps.push(now - 1);
+
   let ok = false;
-  for (let i = -window; i <= window; i++) {
-    const b = Buffer.from(hotp(secret, now + i, digits));
+  for (const n of steps) {
+    const b = Buffer.from(hotp(secret, n, digits));
     // ไม่ break ทันทีที่เจอ เพื่อให้ใช้เวลาเท่ากันทุกครั้งไม่ว่ารหัสจะถูกหรือผิด
     if (a.length === b.length && timingSafeEqual(a, b)) ok = true;
   }
   return ok;
 }
+
+/** ช่วงที่รหัสหนึ่งตกอยู่ — ใช้กันเอารหัสเก่ากลับมาใช้ซ้ำ */
+export const stepOf = (t = Date.now(), step = 30) => Math.floor(t / 1000 / step);
 
 /**
  * URI มาตรฐานสำหรับใส่ในแอป authenticator

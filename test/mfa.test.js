@@ -38,14 +38,29 @@ test('base32 แปลงไป-กลับได้ และรับกุ�
   assert.throws(() => base32Decode('1189!!'), /base32/, 'อักขระนอกชุดต้องฟ้อง');
 });
 
-test('ยอมให้นาฬิกาคลาด ±1 ช่วง แต่ไม่เกินนั้น', () => {
+test('รหัสที่หายไปจากหน้าจอแอปแล้ว ต้องใช้เข้าระบบไม่ได้', () => {
+  const key = newSecret();
+  const t0 = Math.floor(1700000000000 / 30000) * 30000;   // วินาทีที่ 0 ของช่วง
+  const code = totp(key, { t: t0 });
+
+  assert.equal(verifyTotp(key, code, { t: t0 }), true, 'ช่วงของตัวเอง');
+  assert.equal(verifyTotp(key, code, { t: t0 + 29000 }), true, 'ยังอยู่ในช่วงเดียวกัน');
+  // ผ่อนให้ไม่กี่วินาทีหลังเลขเปลี่ยน เผื่อคนกดส่งพอดีจังหวะ
+  assert.equal(verifyTotp(key, code, { t: t0 + 33000 }), true, 'เพิ่งเปลี่ยนเลขไม่กี่วินาที');
+  assert.equal(verifyTotp(key, code, { t: t0 + 40000 }), false,
+    'เลขเปลี่ยนไปแล้วสิบวินาที รหัสเก่าต้องตาย — เดิมยังใช้ได้อีกเกือบหนึ่งนาที');
+  assert.equal(verifyTotp(key, code, { t: t0 + 59000 }), false, 'ก่อนหน้าหนึ่งช่วงเต็ม ๆ ต้องไม่ผ่าน');
+  assert.equal(verifyTotp(key, totp(key, { t: t0 + 30000 }), { t: t0 }), false,
+    'รหัสของช่วงถัดไปก็ยังไม่ควรใช้ได้ ถ้านาฬิกาสองฝั่งตรงกัน');
+});
+
+test('เผื่อนาฬิกาคลาดได้ถ้าตั้งค่าไว้ แต่ต้องตั้งเอง', () => {
   const key = newSecret();
   const t = 1700000000000;
-  assert.equal(verifyTotp(key, totp(key, { t }), { t }), true, 'ช่วงปัจจุบัน');
-  assert.equal(verifyTotp(key, totp(key, { t: t - 30000 }), { t }), true, 'ช้าไป 30 วินาที');
-  assert.equal(verifyTotp(key, totp(key, { t: t + 30000 }), { t }), true, 'เร็วไป 30 วินาที');
-  assert.equal(verifyTotp(key, totp(key, { t: t - 90000 }), { t }), false, 'ช้าไป 90 วินาที ต้องไม่ผ่าน');
-  assert.equal(verifyTotp(key, totp(key, { t: t + 90000 }), { t }), false, 'เร็วไป 90 วินาที ต้องไม่ผ่าน');
+  assert.equal(verifyTotp(key, totp(key, { t: t - 30000 }), { t, window: 1 }), true, 'ช้าไปหนึ่งช่วง');
+  assert.equal(verifyTotp(key, totp(key, { t: t + 30000 }), { t, window: 1 }), true, 'เร็วไปหนึ่งช่วง');
+  assert.equal(verifyTotp(key, totp(key, { t: t - 90000 }), { t, window: 1 }), false, 'เกินกว่านั้นไม่ได้');
+  assert.equal(verifyTotp(key, totp(key, { t: t + 90000 }), { t, window: 1 }), false, 'เกินกว่านั้นไม่ได้');
 });
 
 test('รหัสที่รูปแบบผิดต้องไม่ผ่าน โดยไม่ต้องไปคำนวณอะไร', () => {
@@ -298,4 +313,38 @@ test('ผู้ดูแลรีเซ็ต MFA แล้วเจ้าตั
     assert.equal((await fresh.req('POST', '/api/auth/mfa/enable', { code: totp(next) })).status, 200);
     assert.equal((await fresh.req('GET', '/api/progress')).status, 200);
   });
+});
+
+test('รหัสของช่วงที่ผ่านไปแล้วเอากลับมาใช้ซ้ำไม่ได้ แม้จะเป็นคนละเลขกัน', async (t) => {
+  const srv = await startServer();
+  t.after(() => srv.stop());
+
+  const u = client(srv.base);
+  await u.req('POST', '/api/auth/register', { username: 'nok', password: 'pass12345' });
+  const secret = (await u.req('POST', '/api/auth/mfa/setup')).data.secret;
+  await u.req('POST', '/api/auth/mfa/enable', { code: totp(secret) });
+
+  const login = async () => {
+    const c = client(srv.base);
+    const first = await c.req('POST', '/api/auth/login', { username: 'nok', password: 'pass12345' });
+    return { c, pending: first.data.pending };
+  };
+
+  const a = await login();
+  const code = totp(secret);
+  assert.equal((await a.c.req('POST', '/api/auth/login-mfa', { pending: a.pending, code })).status, 200);
+
+  // รหัสเดิมเป๊ะ ๆ
+  const b = await login();
+  assert.equal((await b.c.req('POST', '/api/auth/login-mfa', { pending: b.pending, code })).status, 401,
+    'รหัสที่เพิ่งใช้ไปต้องใช้ซ้ำไม่ได้');
+
+  // รหัสของช่วงก่อนหน้า (คนละเลข แต่เป็นของเวลาที่ผ่านไปแล้ว)
+  const old = totp(secret, { t: Date.now() - 30000 });
+  if (old !== code) {
+    const c2 = await login();
+    const r = await c2.c.req('POST', '/api/auth/login-mfa', { pending: c2.pending, code: old });
+    assert.equal(r.status, 401,
+      'รหัสของช่วงที่ผ่านไปแล้วต้องตาย — ไม่ใช่ว่ายังเข้าได้เพราะไม่ใช่เลขเดิม');
+  }
 });

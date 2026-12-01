@@ -5,7 +5,7 @@
 // ============================================================
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { users, sessions, progress } from './db.js';
-import { newSecret, verifyTotp, otpauthUri, prettySecret } from './totp.js';
+import { newSecret, verifyTotp, otpauthUri, prettySecret, stepOf } from './totp.js';
 
 const SESSION_TTL = 30 * 24 * 3600 * 1000;   // 30 วัน
 const COOKIE = 'lc_session';
@@ -147,17 +147,20 @@ export function loginMfa({ pending, code, ip = null }) {
 
   const given = String(code || '').replace(/\s/g, '');
   const used = mfaUsed.get(p.username);
-  if (used && used.code === given) {
-    return { ok: false, msg: 'รหัสนี้ถูกใช้ไปแล้ว — รอรหัสชุดถัดไปจากแอป' };
+  // เดิมกันแค่ "รหัสเดิมเป๊ะ ๆ" ซึ่งยังเปิดช่องให้เอารหัสของช่วงก่อนหน้ามาใช้ได้
+  // ของจริงต้องเป็น one-time use: พอผ่านไปหนึ่งครั้งแล้ว รหัสของช่วงนั้นและก่อนหน้าต้องตายหมด
+  const nowStep = stepOf();
+  if (used && (used.code === given || used.step >= nowStep)) {
+    return { ok: false, msg: 'รหัสนี้ใช้ไปแล้วหรือหมดอายุแล้ว — รอรหัสชุดถัดไปจากแอป' };
   }
   if (!verifyTotp(row.mfa_secret, given)) {
     noteFail(failures, p.username);
     noteFail(ipFailures, ip);
-    return { ok: false, msg: 'รหัสยืนยันไม่ถูกต้อง' };
+    return { ok: false, msg: 'รหัสยืนยันไม่ถูกต้อง หรือหมดอายุไปแล้ว — ใช้รหัสที่แอปโชว์อยู่ตอนนี้' };
   }
 
   mfaPending.delete(pending);
-  mfaUsed.set(p.username, { code: given, at: Date.now() });
+  mfaUsed.set(p.username, { code: given, step: nowStep, at: Date.now() });
   failures.delete(p.username);
   if (ip) ipFailures.delete(ip);
   return startSession(p.username);
