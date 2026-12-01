@@ -309,6 +309,49 @@ AWS Console → **EC2** → **Launch instance**
 
 > **ห้ามเปิดพอร์ต 5173 ออกอินเทอร์เน็ต** — ตัวแอปพูด HTTP เปล่า ต้องให้ Caddy ครอบ HTTPS เท่านั้น
 
+<details>
+<summary><b>กดตรงไหนถึงจะได้สามแถวนี้</b></summary>
+
+**ถ้ายังอยู่ในหน้า Launch instance** — เลื่อนไปกล่อง **Network settings** → กด **Edit**
+(มุมขวาบนของกล่อง) → จะมีปุ่ม **Add security group rule** ให้กดเพิ่มทีละแถว
+
+**ถ้าสร้างเครื่องไปแล้ว** — EC2 → **Instances** → คลิกเครื่อง → แท็บ **Security** →
+คลิกชื่อ security group (ขึ้นต้นด้วย `sg-`) → ปุ่ม **Edit inbound rules** → **Add rule**
+
+แต่ละแถวใส่สามช่อง แล้วกด **Save rules**
+
+| Type | Source | ช่อง Port Range |
+|---|---|---|
+| `SSH` | `My IP` | เติมให้เอง (22) |
+| `HTTP` | `Anywhere-IPv4` | เติมให้เอง (80) |
+| `HTTPS` | `Anywhere-IPv4` | เติมให้เอง (443) |
+
+เลือก Type เป็นชื่อโปรโตคอลแล้ว AWS จะเติมเลขพอร์ตให้เอง ไม่ต้องพิมพ์
+ส่วน Source เลือก **Anywhere-IPv4** จะได้ `0.0.0.0/0` อัตโนมัติ
+
+> ช่อง **Description** ใส่หรือไม่ใส่ก็ได้ แต่ใส่ไว้ช่วยตัวเองในอนาคต เช่น `caddy acme + redirect`
+
+สั่งจาก AWS CLI แทนก็ได้ ถ้าไม่อยากกดทีละจอ:
+
+```bash
+SG=sg-xxxxxxxx                       # ดูได้จากแท็บ Security ของ instance
+aws ec2 authorize-security-group-ingress --group-id $SG --protocol tcp --port 80  --cidr 0.0.0.0/0
+aws ec2 authorize-security-group-ingress --group-id $SG --protocol tcp --port 443 --cidr 0.0.0.0/0
+```
+
+</details>
+
+**ทำไมต้องเปิด 80 ทั้งที่ผู้ใช้เข้าผ่าน 443**
+
+1. **Let's Encrypt ต้องเข้ามาทางพอร์ต 80** — Caddy ใช้วิธี HTTP-01 คือวางไฟล์ไว้ที่
+   `http://asd-academy.com/.well-known/acme-challenge/...` แล้วให้ Let's Encrypt
+   เข้ามาอ่านเพื่อพิสูจน์ว่าเราคุมโดเมนนี้จริง ปิดพอร์ต 80 = ขอใบรับรองไม่ผ่าน
+   และต่ออายุอัตโนมัติทุก 60 วันก็จะไม่ผ่านด้วย
+2. **คนพิมพ์ `asd-academy.com` เฉย ๆ เข้ามาทางพอร์ต 80 เสมอ** — Caddy รับแล้วตอบ
+   `301` พาไป `https://` ให้เอง ถ้าปิดพอร์ตนี้ คนที่ไม่ได้พิมพ์ `https://` นำหน้าจะเจอหน้าเว็บเปิดไม่ขึ้น
+
+ทั้งสองอย่าง Caddy จัดการให้เองหมด ไม่ต้องเขียน redirect เพิ่มใน Caddyfile
+
 ### 9.2 จอง IP ให้อยู่กับที่ (Elastic IP)
 
 EC2 → **Elastic IPs** → Allocate → Associate เข้ากับ instance
