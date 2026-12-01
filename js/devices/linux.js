@@ -2042,7 +2042,9 @@ export function createLinux(init = {}) {
       case 'docker': {
         const sub = args[0];
         if (sub === 'ps') {
-          const list = st.containers.filter(c => args.includes('-a') || c.state === 'Up');
+          // เทียบแบบขึ้นต้นด้วย Up เพราะสถานะจริงเขียนว่า "Up 6 days" ไม่ใช่ "Up" เฉย ๆ
+          // ของเดิมเทียบเท่ากันเป๊ะ container ที่ lab วางไว้จึงไม่เคยโผล่
+          const list = st.containers.filter(c => args.includes('-a') || /^Up\b/.test(c.state || ''));
           out = ['CONTAINER ID   IMAGE                  STATUS      PORTS                NAMES',
             ...list.map((c, i) => `${pad('a1b2c3d' + i, 14)} ${pad(c.image, 22)} ${pad(c.state, 11)} ${pad(c.ports || '', 20)} ${c.name}`)];
           if (list.length === 0) out.push(D('(ยังไม่มี container)'));
@@ -2067,8 +2069,12 @@ export function createLinux(init = {}) {
           break;
         }
         if (sub === 'logs') out = [D(`(log ของ container ${args[args.length - 1]})`), '2026/08/21 09:41:33 [notice] start worker processes'];
-        else if (sub === 'stats') out = ['CONTAINER   CPU %   MEM USAGE / LIMIT   NET I/O',
-          ...st.containers.map(c => `${pad(c.name, 11)} 0.05%   12.4MiB / 1.9GiB    1.2kB / 850B`)];
+        else if (sub === 'stats') {
+          const up = st.containers.filter(c => /^Up\b/.test(c.state || ''));
+          out = ['CONTAINER   CPU %   MEM USAGE / LIMIT   NET I/O',
+            ...up.map(c => `${pad(c.name, 11)} ${lpad((c.cpu ?? 0.05).toFixed(2) + '%', 6)}  ${pad((c.mem || '12.4MiB') + ' / 1.9GiB', 18)}  1.2kB / 850B`)];
+          if (!up.length) out.push(D('(ยังไม่มี container ที่รันอยู่)'));
+        }
         else out = [D('docker: รองรับ ps, images, run, stop, rm, logs, stats')];
         break;
       }

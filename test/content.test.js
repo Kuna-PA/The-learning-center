@@ -255,3 +255,32 @@ test('tierProgress บอกขั้น ความคืบหน้า แ�
   assert.equal(top.pct, 100);
   assert.equal(tierProgress(maxXp() * 10).t, XP_TIERS.length, 'XP เกินเพดานต้องไม่ทะลุขั้น');
 });
+
+// ============================================================
+//  ซอร์สต้องไม่มีอักขระควบคุมหลุดเข้ามา
+//
+//  โดนมาแล้วสามรอบ: เขียนไฟล์ผ่าน shell แล้ว \b ในสตริงกลายเป็นอักขระ
+//  backspace จริง ๆ (0x08) ติดอยู่ในโค้ด เช่น /^Up\b/ กลายเป็น /^Up<BS>/
+//  ซึ่งคอมไพล์ผ่าน รันได้ ไม่มี error แต่ไม่เคยแมตช์อะไรเลย
+//  มองด้วยตาไม่เห็น ต้องให้เครื่องตรวจให้
+// ============================================================
+test('ไฟล์ซอร์สต้องไม่มีอักขระควบคุมแปลกปลอม', () => {
+  const dirs = ['js', 'server', 'data', 'test', 'scripts', 'css'];
+  const bad = [];
+  const walk = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, e.name);
+      if (e.isDirectory()) { walk(full); continue; }
+      if (!/\.(js|mjs|css|json|html)$/.test(e.name)) continue;
+      const text = readFileSync(full, 'utf8');
+      // อนุญาตเฉพาะ tab กับ newline — ที่เหลือคืออุบัติเหตุ
+      const m = text.match(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/);
+      if (m) {
+        const at = text.slice(0, text.indexOf(m[0])).split('\n').length;
+        bad.push(`${full}:${at} เจออักขระรหัส 0x${m[0].charCodeAt(0).toString(16).padStart(2, '0')}`);
+      }
+    }
+  };
+  for (const d of dirs) walk(join(ROOT, d));
+  assert.deepEqual(bad, [], 'อักขระควบคุมในซอร์สมักมาจาก \b หรือ \0 ที่หลุดตอนเขียนไฟล์ผ่าน shell');
+});

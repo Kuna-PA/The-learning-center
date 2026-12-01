@@ -105,7 +105,14 @@ export function createWindows(init = {}) {
     gpLinks: [],
     recycleBin: false,
     smb1: true,
-    fwRules: [],
+    // rule ที่ติดมากับเครื่องตั้งแต่ต้น เหมือน Windows จริง
+    fwRules: [
+      { name: 'Core Networking - DNS (UDP-Out)', dir: 'Outbound', action: 'Allow', proto: 'UDP', port: '53' },
+      { name: 'Core Networking - DHCP (DHCP-In)', dir: 'Inbound', action: 'Allow', proto: 'UDP', port: '68' },
+      { name: 'File and Printer Sharing (SMB-In)', dir: 'Inbound', action: 'Allow', proto: 'TCP', port: '445' },
+      { name: 'Remote Desktop - User Mode (TCP-In)', dir: 'Inbound', action: 'Allow', proto: 'TCP', port: '3389' },
+      { name: 'Windows Remote Management (HTTP-In)', dir: 'Inbound', action: 'Allow', proto: 'TCP', port: '5985' },
+    ],
     vmSwitches: [],
     vms: [],
     adSites: [],
@@ -615,7 +622,7 @@ export function createWindows(init = {}) {
     if (!p.displayname) return [E('New-NetFirewallRule : ต้องระบุ -DisplayName')];
     st.fwRules.push({
       name: p.displayname, dir: p.direction || 'Inbound',
-      action: p.action || 'Allow', port: p.localport || '', proto: p.protocol || '',
+      action: p.action || 'Allow', port: p.localport || 'Any', proto: p.protocol || 'Any',
     });
     return [OK(`สร้าง rule "${p.displayname}" แล้ว`)];
   };
@@ -780,9 +787,11 @@ export function createWindows(init = {}) {
     if (p.enablesmb1protocol !== undefined) st.smb1 = /true/i.test(p.enablesmb1protocol);
     return [];
   };
-  CMDS['get-netfirewallrule'] = () => st.fwRules.length
-    ? table(['DisplayName', 'Direction', 'Action', 'Enabled'], st.fwRules.map(r => [r.name, r.dir, r.action, 'True']))
-    : [D('(ยังไม่ได้สร้าง rule เอง)')];
+  // เครื่อง Windows จริงมี rule ติดมาเป็นร้อย การตอบว่า "ยังไม่ได้สร้าง rule เอง"
+  // ทำให้โจทย์แนว "ตรวจ firewall ว่ามีใครเปิดช่องทางไว้ไหม" ไม่มีอะไรให้ตรวจเลย
+  CMDS['get-netfirewallrule'] = () => table(
+    ['DisplayName', 'Direction', 'Action', 'Protocol', 'LocalPort', 'Enabled'],
+    st.fwRules.map(r => [r.name, r.dir, r.action, r.proto || 'Any', r.port || 'Any', r.enabled === false ? 'False' : 'True']));
   CMDS['new-scheduledtask'] = (t) => {
     const { p } = parseParams(t);
     if (!p.taskname) return [E('ต้องระบุ -TaskName')];

@@ -192,6 +192,10 @@ export const SURVIVAL_LABS_2 = [
         st.tables['ip address'].push({ _id: '*70', address: '192.168.88.1/24', network: '192.168.88.0', interface: 'ether2', disabled: false });
         st.tables['ip pool'].push({ _id: '*71', name: 'dhcp_lan', ranges: '192.168.88.100-192.168.88.120', disabled: false });
         st.tables['ip dhcp-server'].push({ _id: '*72', name: 'dhcp1', interface: 'ether2', 'address-pool': 'dhcp_lan', 'lease-time': '3d', disabled: false });
+        // เครื่องแจก IP ได้อยู่แล้วตามท้องเรื่อง จึงต้องมี network config อยู่จริง
+        // แต่ขาด dns-server ไว้ให้ผู้เรียนจับได้ตอนตรวจ — เดิมไม่มีแถวนี้เลย
+        // ข้อที่ให้ "ตรวจว่ามี gateway และ DNS ครบไหม" จึงเปิดมาเจอตารางว่าง
+        st.tables['ip dhcp-server network'].push({ _id: '*73', address: '192.168.88.0/24', gateway: '192.168.88.1', disabled: false });
       },
     },
     tasks: [
@@ -200,7 +204,7 @@ export const SURVIVAL_LABS_2 = [
       { t: 'ขยาย pool เป็น <code>192.168.88.100-192.168.88.240</code>', hint: '/ip pool set [find name=dhcp_lan] ranges=192.168.88.100-192.168.88.240', check: s => has(s, 'ip pool', r => r.name === 'dhcp_lan' && /240/.test(r.ranges || '')) },
       { t: 'ลด lease-time เหลือ <code>2h</code> เพื่อให้ IP หมุนเวียนเร็วขึ้น', hint: '/ip dhcp-server set [find name=dhcp1] lease-time=2h', check: s => has(s, 'ip dhcp-server', r => r.name === 'dhcp1' && String(r['lease-time']) === '2h') },
       { t: 'ตรวจว่า network config มี gateway และ DNS ครบ', hint: '/ip dhcp-server network print', check: (s, h) => said(h, /dhcp-server\s+network\s+print/i) },
-      { t: 'เพิ่ม network config ถ้ายังไม่มี', hint: '/ip dhcp-server network add address=192.168.88.0/24 gateway=192.168.88.1 dns-server=8.8.8.8', check: s => has(s, 'ip dhcp-server network', r => r.address === '192.168.88.0/24') },
+      { t: 'เติม <code>dns-server</code> ที่ขาดไปใน network config', hint: '/ip dhcp-server network set [find address=192.168.88.0/24] dns-server=1.1.1.1,8.8.8.8', check: s => has(s, 'ip dhcp-server network', r => /\d/.test(r['dns-server'] || '')) },
       { t: 'ตรวจผลด้วย print อีกครั้ง', hint: '/ip pool print', check: (s, h) => times(h, /ip\s+pool\s+print/i) >= 2 },
       { t: 'ตั้ง netwatch เฝ้า gateway ไว้เผื่อเกิดซ้ำ', hint: '/tool netwatch add host=192.168.88.1', check: s => has(s, 'tool netwatch', r => r.host === '192.168.88.1') },
     ],
@@ -245,6 +249,12 @@ export const SURVIVAL_LABS_2 = [
     // ข้อ "ดู process ที่กิน CPU มากที่สุด" จึงไม่มีอะไรให้ดู ต้องวางตัวการไว้จริง
     init: {
       apply: (st) => {
+        // มี container รันอยู่จริง เพื่อให้ข้อ "ตรวจว่ามี container ผิดปกติไหม" ได้คำตอบ
+        // ว่า "มีอยู่ แต่ไม่ใช่ตัวการ" ซึ่งเป็นขั้นตอนตัดตัวเลือกที่ควรได้ฝึก
+        st.containers.push(
+          { name: 'erp-web', image: 'nginx:1.25-alpine', state: 'Up 6 days', ports: '0.0.0.0:80->80/tcp' },
+          { name: 'erp-cache', image: 'redis:7-alpine', state: 'Up 6 days', ports: '6379/tcp' },
+        );
         st.procs.push(
           { pid: 4821, user: 'www-data', cmd: '/usr/bin/php-fpm: pool www', cpu: 97.4, mem: 11.8 },
           { pid: 4833, user: 'www-data', cmd: '/usr/bin/php-fpm: pool www', cpu: 88.1, mem: 10.2 },
@@ -363,7 +373,17 @@ export const SURVIVAL_LABS_2 = [
       apply: st => {
         st.tables['ip address'].push({ _id: '*60', address: '192.168.88.1/24', network: '192.168.88.0', interface: 'ether2', disabled: false });
         st.tables['ip route'].push({ _id: '*61', 'dst-address': '0.0.0.0/0', gateway: '203.0.113.1', distance: '1', disabled: false });
-        // firmware update ทำให้ config VPN หาย
+        // firmware update ทำให้เฉพาะ config ของ VPN หาย ส่วนที่เหลือยังอยู่
+        // ต้องวางของเดิมไว้ด้วย ไม่งั้นข้อ "ตรวจ firewall ว่าเปิดพอร์ต VPN ไว้ไหม" กับ
+        // "ตรวจ NAT ว่ายังมี masquerade อยู่" จะเปิดมาเจอตารางว่าง จนไม่รู้ว่าอะไรหายอะไรอยู่
+        st.tables['ip firewall filter'].push(
+          { _id: '*62', chain: 'input', action: 'accept', 'connection-state': 'established,related', disabled: false },
+          { _id: '*63', chain: 'input', action: 'drop', 'connection-state': 'invalid', disabled: false },
+          { _id: '*64', chain: 'input', action: 'accept', protocol: 'tcp', 'dst-port': '22', disabled: false },
+        );
+        st.tables['ip firewall nat'].push(
+          { _id: '*65', chain: 'srcnat', action: 'masquerade', 'out-interface': 'ether1', disabled: false },
+        );
       },
     },
     tasks: [

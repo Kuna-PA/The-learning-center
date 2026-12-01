@@ -307,12 +307,12 @@ export function createMikrotik(init = {}) {
     return out;
   }
 
-  // รองรับ  0  |  0,1,2  |  [find name=x]  (ถูกแทนที่เป็น placeholder n ตั้งแต่ตอน tokenize)
+  // รองรับ  0  |  0,1,2  |  [find name=x]  (ถูกแทนที่เป็น placeholder \u0001n ตั้งแต่ตอน tokenize)
   function resolveIndex(p, tok, finds) {
     if (tok === undefined) return null;
     if (/^\d+$/.test(tok)) return [+tok];
     if (/^\d+(,\d+)+$/.test(tok)) return tok.split(',').map(Number);
-    const fm = String(tok).match(/^(\d+)$/);
+    const fm = String(tok).match(/^\u0001(\d+)$/);
     if (fm) {
       const { kv } = parseKV(mtTokens(finds[+fm[1]] || ''));
       const res = [];
@@ -390,7 +390,7 @@ export function createMikrotik(init = {}) {
     const finds = [];
     raw = raw.replace(/\[\s*find([^\]]*)\]/gi, (_, inner) => {
       finds.push(inner.trim());
-      return '' + (finds.length - 1);
+      return '\u0001' + (finds.length - 1);
     });
 
     let tokens = mtTokens(raw);

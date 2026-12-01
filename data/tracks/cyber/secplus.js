@@ -1118,7 +1118,19 @@ checklist offboarding ที่ครอบคลุมทั้งสองด�
         title: 'Security+ Lab 5D — ความปลอดภัยของ Container และ Infrastructure as Code (Lesson 15)',
         brief: 'ทีมพัฒนาเริ่มย้ายงานไปรันบน container และเขียนโครงสร้างพื้นฐานเป็นโค้ด คุณต้องตรวจว่า container ที่รันอยู่ไม่ได้ใช้สิทธิ์เกินจำเป็น และ playbook ไม่มี secret ฝังอยู่',
         device: 'linux-sec',
-        init: { apply: st => { addFile(st, '/home/analyst/site.yml', '- hosts: all\n  tasks:\n    - name: install nginx\n      apt: name=nginx state=present\n'); st.services.auditd.active = true; } },
+        init: {
+          apply: (st) => {
+            addFile(st, '/home/analyst/site.yml', '- hosts: all\n  tasks:\n    - name: install nginx\n      apt: name=nginx state=present\n');
+            st.services.auditd.active = true;
+            // โจทย์ให้ตรวจ container ที่รันอยู่ ต้องมี container จริงให้ตรวจ
+            // และให้มีตัวที่ตั้งค่าเกินจำเป็น (รันเป็น root + map พอร์ตออก host) ให้จับได้
+            st.containers.push(
+              { name: 'web-prod', image: 'nginx:1.25-alpine', state: 'Up 3 days', ports: '0.0.0.0:80->80/tcp' },
+              { name: 'db-prod', image: 'postgres:16-alpine', state: 'Up 3 days', ports: '0.0.0.0:5432->5432/tcp' },
+              { name: 'legacy-tools', image: 'ubuntu:22.04', state: 'Up 3 days', ports: '' },
+            );
+          },
+        },
         tasks: [
           { t: 'ดูว่ามี container อะไรรันอยู่บ้าง', hint: 'docker ps', check: (s, h) => said(h, /docker\s+ps/i) },
           { t: 'ดูรายการ image ที่มีในเครื่องและเวอร์ชัน', hint: 'docker images', check: (s, h) => said(h, /docker\s+images/i) },

@@ -406,7 +406,9 @@ export function createCisco(init = {}) {
         st.natRules.filter(r => r.kind === 'static').map(r => ['---', r.global, r.local, '---', '---']));
     }
     // ---- DHCP server ----
-    if (a[0] && 'ip'.startsWith(a[0]) && is(1, 'dhcp')) {
+    // ต้องกัน snooping ไว้ก่อน ไม่งั้น show ip dhcp snooping จะถูกตัวนี้กลืน
+    // แล้วตอบว่า "ยังไม่ได้สร้าง DHCP pool" ซึ่งคนละเรื่องกับที่ถาม
+    if (a[0] && 'ip'.startsWith(a[0]) && is(1, 'dhcp') && !is(2, 'snooping')) {
       const names = Object.keys(st.dhcpPools);
       if (is(2, 'binding')) return names.length
         ? [D('(lab นี้ไม่จำลอง client จริง จึงยังไม่มี binding)')]

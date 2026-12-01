@@ -181,6 +181,12 @@ const BASE_LABS = [
         st.isDC = true;
         st.features.add('AD-Domain-Services');
         st.features.add('DNS');
+        // ผู้บุกรุกเปิดช่องทางกลับเข้ามาไว้ — ข้อ "ตรวจ firewall ว่ามีใครเปิดช่องทางไว้ไหม"
+        // ต้องมีของให้เจอจริง ไม่ใช่ตารางว่างเปล่า
+        st.fwRules.push(
+          { name: 'Windows Update Service (TCP-In)', dir: 'Inbound', action: 'Allow', proto: 'TCP', port: '4444' },
+          { name: 'svc_helper remote', dir: 'Inbound', action: 'Allow', proto: 'TCP', port: '3389' },
+        );
         st.dnsZones.push({ name: 'corp.local', type: 'Primary', dynamic: 'Secure' });
         st.adGroups['Domain Admins'] = ['Administrator'];
         st.adGroups['Domain Users'] = ['Administrator', 'somchai', 'nipa'];

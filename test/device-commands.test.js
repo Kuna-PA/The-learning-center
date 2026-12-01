@@ -483,3 +483,37 @@ test('คำสั่งที่ต้องใช้สิทธิ์ root �
     assert.equal(run(dev, 'ls /tmp > /dev/null'), '', '/dev/null ต้องทิ้งผล ไม่ใช่สร้างไฟล์');
   });
 });
+
+// ---------------- คำสั่งตรวจสอบต้องเห็นของที่ติดมากับเครื่อง ----------------
+test('show ip dhcp snooping ต้องตอบเรื่อง snooping ไม่ใช่เรื่อง DHCP pool', () => {
+  const c = createDevice('cisco', {});
+  c.exec('enable');
+  assert.match(run(c, 'show ip dhcp snooping'), /snooping/i,
+    'เดิมถูกตัวจัดการ DHCP pool กลืนไป เลยตอบว่า "ยังไม่ได้สร้าง DHCP pool" ซึ่งคนละเรื่อง');
+  assert.doesNotMatch(run(c, 'show ip dhcp snooping'), /DHCP pool/);
+  c.exec('configure terminal');
+  c.exec('ip dhcp snooping');
+  assert.match(run(c, 'do show ip dhcp snooping'), /enabled/i);
+});
+
+test('Windows มี firewall rule ติดเครื่องมาตั้งแต่ต้น', () => {
+  const w = createDevice('windows', {});
+  const o = run(w, 'Get-NetFirewallRule');
+  assert.match(o, /Core Networking/, 'เครื่องจริงมี rule ติดมาเป็นร้อย ไม่ใช่ตารางว่าง');
+  assert.match(o, /LocalPort/, 'ต้องเห็นพอร์ตด้วย ไม่งั้นดูไม่ออกว่าใครเปิดช่องอะไรไว้');
+  w.exec('New-NetFirewallRule -DisplayName "Allow-App" -Direction Inbound -Protocol TCP -LocalPort 8080');
+  assert.match(run(w, 'Get-NetFirewallRule'), /Allow-App\s+Inbound\s+Allow\s+TCP\s+8080/);
+});
+
+test('docker ps เห็น container ที่สถานะเขียนแบบเต็ม ("Up 6 days")', () => {
+  const dev = createDevice('linux', {
+    apply: (st) => st.containers.push(
+      { name: 'web', image: 'nginx:1.25-alpine', state: 'Up 6 days', ports: '0.0.0.0:80->80/tcp' },
+      { name: 'old', image: 'ubuntu:22.04', state: 'Exited (0) 2 days ago', ports: '' }),
+  });
+  const ps = run(dev, 'docker ps');
+  assert.match(ps, /web/, 'เดิมเทียบ state === "Up" เป๊ะ ๆ container ที่ lab วางไว้จึงไม่เคยโผล่');
+  assert.doesNotMatch(ps, /old/, 'ตัวที่ Exited ต้องไม่โผล่ถ้าไม่ใส่ -a');
+  assert.match(run(dev, 'docker ps -a'), /old/);
+  assert.match(run(dev, 'docker stats'), /web/);
+});
