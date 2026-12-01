@@ -243,7 +243,8 @@ test('task ที่ใช้ >> ต่อท้าย ต้องไม่ผ�
   let checked = 0;
   for (const lab of labs) {
     lab.tasks.forEach((t, i) => {
-      if (!String(t.hint).includes('>>')) return;
+      // สองสำนวนที่แปลว่า "ต่อท้าย" — >> ของ shell และ tee -a (ซึ่งเป็นวิธีเขียนไฟล์ของ root)
+      if (!String(t.hint).includes('>>') && !/tee\s+-a/.test(String(t.hint))) return;
       checked++;
       if (solveLab(lab, { clobber: i }).done[i]) {
         broken.push(`${lab.id} task #${i + 1}: ${String(t.hint).replace(/<[^>]*>/g, '')}`);

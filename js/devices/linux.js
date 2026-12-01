@@ -1225,11 +1225,93 @@ export function createLinux(init = {}) {
     return out;
   }
 
+  /**
+   * คำสั่งที่ต้องเป็น root — พิมพ์โดยไม่มี sudo ต้องโดนปฏิเสธเหมือนเครื่องจริง
+   *
+   * เดิมทำได้หมดทุกอย่างโดยไม่ต้องมี sudo: start service, แก้ IP, ลบไฟล์ใน /etc
+   * ผู้เรียนจึงไม่มีทางรู้เลยว่าทำไม Lab ถึงให้พิมพ์ sudo นำหน้า และพอไปเจอเครื่องจริง
+   * ก็จะงงว่าคำสั่งเดียวกันทำไมไม่ผ่าน
+   *
+   * คืนข้อความที่เครื่องจริงตอบ ไม่ใช่คำอธิบายของเราเอง
+   */
+  const ROOT_ONLY = {
+    systemctl: (a) => (/^(start|stop|restart|reload|enable|disable|mask|unmask|daemon-reload)$/.test(a[0] || '')
+      ? `Failed to ${a[0]} ${a[1] || ''}: Interactive authentication required.` : null),
+    service: () => 'Failed to restart: Interactive authentication required.',
+    ufw: () => 'ERROR: You need to be root to run this script',
+    useradd: () => 'useradd: Permission denied.',
+    adduser: () => 'adduser: Only root may add a user or group to the system.',
+    usermod: () => 'usermod: Permission denied.',
+    groupadd: () => 'groupadd: Permission denied.',
+    userdel: () => 'userdel: Permission denied.',
+    mount: (a) => (a.length ? 'mount: only root can do that' : null),   // เปล่า ๆ = แค่ดูรายการ
+    umount: () => 'umount: only root can do that',
+    pvcreate: (a) => `  ${a[0] || ''}: open failed: Permission denied`,
+    vgcreate: () => '  Permission denied.',
+    vgextend: () => '  Permission denied.',
+    lvcreate: () => '  Permission denied.',
+    lvextend: () => '  Permission denied.',
+    resize2fs: () => 'resize2fs: Permission denied while trying to open device',
+    'mkfs.ext4': (a) => `mke2fs: Permission denied while trying to determine filesystem size of ${a[0] || ''}`,
+    'mkfs.xfs': () => 'mkfs.xfs: Permission denied',
+    mkfs: () => 'mkfs: Permission denied',
+    iptables: () => 'iptables v1.8.7 (nf_tables): Permission denied (you must be root)',
+    auditctl: () => 'You must be root to run this program.',
+    setenforce: () => 'setenforce: setenforce() failed',
+    tcpdump: () => "tcpdump: ens33: You don't have permission to capture on that device",
+    aide: () => 'aide: Permission denied',
+    rkhunter: () => 'Please run as root.',
+    lynis: () => 'Error: please run this program as root or with sudo.',
+    hostnamectl: (a) => (/^set-/.test(a[0] || '') ? 'Could not set property: Access denied' : null),
+    timedatectl: (a) => (/^set-/.test(a[0] || '') ? 'Failed to set time zone: Access denied' : null),
+    sysctl: (a) => (a.includes('-w') || a.includes('--system') || a.some(x => /=/.test(x))
+      ? `sysctl: permission denied on key "${(a.find(x => /=/.test(x)) || '').split('=')[0] || 'kernel'}"` : null),
+    apt: (a) => (/^(install|remove|update|upgrade|autoremove)$/.test(a[0] || '')
+      ? 'E: Could not open lock file /var/lib/dpkg/lock-frontend - open (13: Permission denied)' : null),
+    ip: (a) => (/^(a|addr|address|l|link|r|route|neigh)$/.test(a[0] || '')
+      && /^(add|del|delete|set|replace|flush)$/.test(a[1] || '') ? 'RTNETLINK answers: Operation not permitted' : null),
+    'fail2ban-client': (a) => (a[0] === 'status' ? null : 'ERROR   Permission denied to socket'),
+  };
+
+  /** ไดเรกทอรีของระบบ — ผู้ใช้ธรรมดาเขียนหรือลบของข้างในไม่ได้ */
+  const SYS_DIR = /^\/(etc|usr|bin|sbin|lib|boot|var|opt|srv|root)(\/|$)/;
+  const canWrite = (path) => st.user === 'root' || !SYS_DIR.test(norm(path));
+
+  /**
+   * ตำแหน่งของอักขระที่อยู่ "นอกเครื่องหมายคำพูด" เท่านั้น
+   *
+   * เดิมตัดท่อ (|) และ redirect (>) ด้วยการค้นทั้งบรรทัดดื้อ ๆ
+   * บรรทัดอย่าง echo "df -h >> /var/log/health.log" | sudo tee -a file
+   * จึงถูกอ่านว่ามี redirect ไป /var/log/health.log" ทั้งที่นั่นเป็นข้อความในเครื่องหมายคำพูด
+   */
+  function outsideQuotes(line, re) {
+    const hits = [];
+    let q = null;
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (q) { if (c === q) q = null; continue; }
+      if (c === '"' || c === "'") { q = c; continue; }
+      re.lastIndex = i;
+      const m = re.exec(line);
+      if (m && m.index === i) { hits.push({ i, text: m[0] }); i += m[0].length - 1; }
+    }
+    return hits;
+  }
+
   function runOne(cmdline, stdin) {
     let redirect = null, append = false;
     let line = cmdline;
-    const rm = line.match(/\s(>>?)\s*(\S+)\s*$/);
-    if (rm) { append = rm[1] === '>>'; redirect = rm[2]; line = line.slice(0, rm.index); }
+    const reds = outsideQuotes(line, /\s(>>?)\s*/g);
+    const last = reds[reds.length - 1];
+    if (last) {
+      const rest = line.slice(last.i + last.text.length).trim();
+      const target = rest.split(/\s+/)[0];
+      if (target) {
+        append = last.text.includes('>>');
+        redirect = target;
+        line = line.slice(0, last.i) + rest.slice(target.length);
+      }
+    }
 
     let t = shTokens(line);
     if (!t.length) return [];
@@ -1250,6 +1332,28 @@ export function createLinux(init = {}) {
       const r = runOne(args.join(' '), stdin);
       st.user = prev;
       return r;
+    }
+
+    // ด่านสิทธิ์ — ต้องมาก่อนทำงานจริง ไม่งั้นของถูกแก้ไปแล้วค่อยฟ้องก็สาย
+    if (st.user !== 'root' && ROOT_ONLY[cmd]) {
+      const msg = ROOT_ONLY[cmd](args);
+      if (msg) return [E(msg)];
+    }
+    // เขียน/ลบของในไดเรกทอรีของระบบก็ต้องเป็น root เหมือนกัน
+    if (st.user !== 'root') {
+      if (redirect && !canWrite(redirect)) return [E(`bash: ${redirect}: Permission denied`)];
+      if ((cmd === 'rm' || cmd === 'mv' || cmd === 'touch' || cmd === 'mkdir' || cmd === 'cp')
+        && args.some(a => !a.startsWith('-') && SYS_DIR.test(norm(a)) && cmd !== 'cp')) {
+        const bad = args.find(a => !a.startsWith('-') && SYS_DIR.test(norm(a)));
+        return [E(`${cmd}: cannot ${cmd === 'rm' ? 'remove' : 'create'} '${bad}': Permission denied`)];
+      }
+      if (cmd === 'cp' && args.length > 1 && SYS_DIR.test(norm(args[args.length - 1]))) {
+        return [E(`cp: cannot create regular file '${args[args.length - 1]}': Permission denied`)];
+      }
+      if ((cmd === 'chmod' || cmd === 'chown') && args.some(a => SYS_DIR.test(norm(a)))) {
+        const bad = args.find(a => SYS_DIR.test(norm(a)));
+        return [E(`${cmd}: changing ${cmd === 'chmod' ? 'permissions' : 'ownership'} of '${bad}': Operation not permitted`)];
+      }
     }
 
     let out;
@@ -1293,6 +1397,8 @@ export function createLinux(init = {}) {
         const txt = (stdin || []).map(o => (typeof o === 'string' ? o : o.s)).join('\n');
         const target = args.find(a => !a.startsWith('-'));
         if (!target) { out = [E('tee: ต้องระบุชื่อไฟล์')]; break; }
+        // ไม่งั้นเลี่ยงด่านสิทธิ์ได้ด้วยการต่อท่อแทนการ redirect
+        if (!canWrite(target)) { out = [E(`tee: ${target}: Permission denied`)]; break; }
         writeFile(target, txt + '\n', args.includes('-a'));
         out = stdin || [];
         break;
@@ -1513,7 +1619,15 @@ export function createLinux(init = {}) {
       case 'date': out = ['Fri Aug 21 09:41:33 +07 2026']; break;
       case 'ps': out = ps(args); break;
       case 'top': out = [D('(top เป็น interactive — lab นี้ใช้ ps aux แทน)')]; break;
-      case 'kill': out = []; break;
+      case 'kill': {
+        const pid = args.filter(a => !a.startsWith('-'))[0];
+        const alive = [...(st.procs || []).map(x => String(x.pid)),
+          ...Object.values(st.services).filter(x => x.active && x.pid).map(x => String(x.pid)),
+          '1', '640', '812', '1440', '1466'];
+        out = pid && !alive.includes(String(pid))
+          ? [E(`bash: kill: (${pid}) - No such process`)] : [];
+        break;
+      }
       case 'systemctl': out = systemctl(args); break;
       case 'service': out = systemctl([args[1], args[0]]); break;
       case 'journalctl': {
@@ -1579,8 +1693,14 @@ export function createLinux(init = {}) {
       case 'usermod': {
         const gi = args.indexOf('-aG');
         const name = args[args.length - 1];
-        if (gi >= 0 && st.users[name]) { st.users[name].groups.push(args[gi + 1]); out = []; }
-        else out = st.users[name] ? [] : [E(`usermod: user '${name}' does not exist`)];
+        if (!st.users[name]) { out = [E(`usermod: user '${name}' does not exist`)]; break; }
+        if (gi >= 0) {
+          const grp = args[gi + 1];
+          // กลุ่มที่ไม่มีอยู่จริงต้องฟ้อง ไม่ใช่เงียบแล้วผู้เรียนเข้าใจว่าเพิ่มสำเร็จ
+          if (!(grp in st.groups)) { out = [E(`usermod: group '${grp}' does not exist`)]; break; }
+          if (!st.users[name].groups.includes(grp)) st.users[name].groups.push(grp);
+        }
+        out = [];
         break;
       }
       case 'groupadd': st.groups[args[0]] = 1001; out = []; break;
@@ -1755,6 +1875,10 @@ export function createLinux(init = {}) {
       }
       case 'umount': {
         const target = args[0] ? norm(args[0]) : '';
+        if (target && !st.mounts.some(m => m.mp === target || m.dev === args[0])) {
+          out = [E(`umount: ${args[0]}: not mounted.`)];
+          break;
+        }
         st.mounts = st.mounts.filter(m => m.mp !== target && m.mp !== args[0] && m.dev !== args[0]);
         out = [];
         break;
@@ -2229,6 +2353,7 @@ export function createLinux(init = {}) {
         st.lastCode = 127;
     }
 
+    if (redirect === '/dev/null') return [];     // ทิ้งผลลัพธ์ ไม่ใช่สร้างไฟล์ชื่อ null จริง ๆ
     if (redirect) {
       // stderr ไม่ไหลลงไฟล์ (ของจริงต้องเขียน 2> เอง) — คำสั่งที่พังจึงได้ไฟล์ว่าง
       // และ error ยังโผล่บนจอ ไม่ถูกกลืนหายจนดูเหมือนคำสั่งทำงานสำเร็จ
@@ -2249,7 +2374,12 @@ export function createLinux(init = {}) {
     if (line === '?') return helpList();
 
     // pipes
-    const parts = line.split('|').map(s => s.trim());
+    // ตัดท่อเฉพาะที่อยู่นอกเครื่องหมายคำพูด — echo "a|b" ต้องไม่ถูกหั่นกลางข้อความ
+    const cuts = outsideQuotes(line, /\|/g).map(h => h.i);
+    const parts = [];
+    let from = 0;
+    for (const c of cuts) { parts.push(line.slice(from, c).trim()); from = c + 1; }
+    parts.push(line.slice(from).trim());
     let stdin = null, out = [];
     for (const p of parts) {
       out = runOne(p, stdin);

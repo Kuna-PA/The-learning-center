@@ -558,7 +558,7 @@ Get-Counter '\\PhysicalDisk(_Total)\\Avg. Disk sec/Read'   <span style="color:#5
           { t: 'เปลี่ยนชื่อเครื่องเป็น <code>SRV-HV01</code>', hint: 'Rename-Computer -NewName SRV-HV01', check: s => s.hostname === 'SRV-HV01' },
           { t: 'ติดตั้ง role <code>Hyper-V</code>', hint: 'Install-WindowsFeature -Name Hyper-V -IncludeManagementTools', check: s => s.features.has('Hyper-V') },
           { t: 'ติดตั้ง feature <code>Windows-Server-Backup</code>', hint: 'Install-WindowsFeature -Name Windows-Server-Backup', check: s => s.features.has('Windows-Server-Backup') },
-          { t: 'ตรวจสอบข้อมูลเครื่อง (CPU/RAM/OS)', hint: 'Get-ComputerInfo หรือ systeminfo', check: (s, h) => said(h, /get-computerinfo|systeminfo/i) },
+          { t: 'ตรวจสอบข้อมูลเครื่อง (CPU/RAM/OS) — ใช้ <code>systeminfo</code> ก็ได้', hint: 'Get-ComputerInfo', check: (s, h) => said(h, /get-computerinfo|systeminfo/i) },
           { t: 'ตรวจสอบดิสก์และ volume', hint: 'Get-Disk แล้ว Get-Volume', check: (s, h) => said(h, /get-disk/i) && said(h, /get-volume/i) },
           { t: 'ดู Security event log ล่าสุด', hint: 'Get-EventLog -LogName Security', check: (s, h) => said(h, /get-eventlog|get-winevent/i) },
           { t: 'ตรวจสอบ firewall profile', hint: 'Get-NetFirewallProfile', check: (s, h) => said(h, /get-netfirewallprofile/i) },

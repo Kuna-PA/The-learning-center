@@ -88,7 +88,8 @@ export function solveLab(lab, opts = {}) {
 
   for (let i = 0; i < lab.tasks.length; i++) {
     const raw = opts.clobber === i
-      ? String(lab.tasks[i].hint).replace(/>>/g, '>')     // จำลองการใช้ > เขียนทับ
+      // จำลองคนที่เขียนทับแทนต่อท้าย — ทั้งแบบ > และแบบลืม -a ของ tee
+      ? String(lab.tasks[i].hint).replace(/>>/g, '>').replace(/\btee\s+-a\b/g, 'tee')
       : lab.tasks[i].hint;
     for (const hint of hintCommands(raw)) {
       for (const cmd of (opts.relative ? viaCd(dev, hint) : [hint])) {

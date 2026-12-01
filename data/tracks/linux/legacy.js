@@ -118,7 +118,7 @@ grep -n "listen" /etc/nginx/nginx.conf  <span style="color:#5b6b8c"># แสด�
         tasks: [
           { t: 'ดูว่าตอนนี้อยู่ไดเรกทอรีใด', hint: 'pwd', check: (s, h) => said(h, /^pwd\s*$/i) },
           { t: 'ดูว่าเซิร์ฟเวอร์นี้เป็น distro อะไร', hint: 'cat /etc/os-release', check: (s, h) => said(h, /cat\s+\/etc\/os-release/i) },
-          { t: 'สร้างไดเรกทอรี <code>/home/student/reports</code>', hint: 'mkdir /home/student/reports (หรือ mkdir reports เมื่ออยู่ที่ home)', check: s => !!node(s, '/home/student/reports') },
+          { t: 'สร้างไดเรกทอรี <code>/home/student/reports</code> (อยู่ที่ home แล้วพิมพ์ <code>mkdir reports</code> สั้น ๆ ก็ได้)', hint: 'mkdir /home/student/reports', check: s => !!node(s, '/home/student/reports') },
           { t: 'สร้างไฟล์ <code>/home/student/reports/check.txt</code>', hint: 'touch /home/student/reports/check.txt', check: s => !!node(s, '/home/student/reports/check.txt') },
           { t: 'เขียนข้อความลงไฟล์ <code>check.txt</code> ด้วย echo และ redirect', hint: 'echo "system ok" > /home/student/reports/check.txt', check: s => { const f = node(s, '/home/student/reports/check.txt'); return f && f.content.trim().length > 0; } },
           { t: 'อ่านไฟล์ที่เพิ่งเขียน', hint: 'cat /home/student/reports/check.txt', check: (s, h) => said(h, /cat\s+.*check\.txt/i) },
@@ -673,7 +673,7 @@ curl http://localhost:9100/metrics | head</pre>
           { t: 'อนุญาต SSH (22/tcp) ก่อนเปิด firewall', hint: 'sudo ufw allow 22/tcp', check: s => s.ufw.rules.some(r => /22/.test(r.to)) },
           { t: 'อนุญาต HTTPS (443/tcp)', hint: 'sudo ufw allow 443/tcp', check: s => s.ufw.rules.some(r => /443/.test(r.to)) },
           { t: 'เปิดใช้งาน ufw', hint: 'sudo ufw enable', check: s => s.ufw.active },
-          { t: 'สร้างไดเรกทอรี <code>/etc/sysctl.d</code> และไฟล์ <code>99-hardening.conf</code>', hint: 'sudo mkdir -p /etc/sysctl.d → echo "net.ipv4.tcp_syncookies = 1" > /etc/sysctl.d/99-hardening.conf', check: s => { const f = node(s, '/etc/sysctl.d/99-hardening.conf'); return f && f.content.length > 0; } },
+          { t: 'สร้างไดเรกทอรี <code>/etc/sysctl.d</code> และไฟล์ <code>99-hardening.conf</code>', hint: 'sudo mkdir -p /etc/sysctl.d → echo "net.ipv4.tcp_syncookies = 1"| sudo tee /etc/sysctl.d/99-hardening.conf', check: s => { const f = node(s, '/etc/sysctl.d/99-hardening.conf'); return f && f.content.length > 0; } },
           { t: 'ตรวจสอบว่ามีพอร์ตใดเปิดฟังอยู่บ้าง', hint: 'sudo ss -tulpn', check: (s, h) => said(h, /\bss\b|netstat/i) },
           { t: 'ตรวจสอบการล็อกอินที่ล้มเหลวใน auth.log', hint: 'grep "Failed password" /var/log/auth.log', check: (s, h) => said(h, /grep.*auth\.log/i) },
           { t: 'เปิดใช้งาน <code>fail2ban</code> และตั้งให้เริ่มอัตโนมัติตอนบูต', hint: 'sudo systemctl start fail2ban → sudo systemctl enable fail2ban', check: s => s.services.fail2ban.active && s.services.fail2ban.enabled },

@@ -36,8 +36,8 @@ test('คำสั่งที่ flag ต่างกัน ต้องไม�
     ['ps', 'ps -ef', 'ps aux'],
     ['free', 'free -h', 'free -m'],
     ['ls -l /etc/ssh', 'ls -la /etc/ssh'],
-    ['ufw status', 'ufw status verbose'],
-    ['iptables -L', 'iptables -L -n'],
+    ['sudo ufw status', 'sudo ufw status verbose'],
+    ['sudo iptables -L', 'sudo iptables -L -n'],
   ];
   for (const group of groups) {
     const seen = new Map();
@@ -415,5 +415,71 @@ test('du ไล่ดูได้จริง ไม่ใช่ตอบได�
     const lines = run(dev, 'du -sh /mnt/app/* | sort -h').split('\n');
     assert.match(lines[lines.length - 1], /24G/, 'ตัวใหญ่สุดต้องอยู่ท้ายสุด');
     assert.match(lines[0], /4K/);
+  });
+});
+
+// ---------------- สิทธิ์: ไม่มี sudo ต้องทำไม่ได้ ----------------
+test('คำสั่งที่ต้องใช้สิทธิ์ root ต้องไม่ผ่านถ้าไม่มี sudo', async (t) => {
+  const err = (dev, cmd) => dev.exec(cmd).some(l => l && typeof l === 'object' && l.c === 'err');
+
+  await t.test('แก้ระบบโดยไม่มี sudo ต้องโดนปฏิเสธ และสถานะต้องไม่เปลี่ยน', () => {
+    const dev = linux();
+    assert.ok(err(dev, 'systemctl start nginx'), 'start service ต้องใช้สิทธิ์');
+    assert.equal(dev.state.services.nginx.active, false, 'ถูกปฏิเสธแล้วต้องไม่เผลอสตาร์ตให้จริง');
+
+    assert.ok(err(dev, 'ufw enable'));
+    assert.equal(dev.state.ufw.active, false);
+
+    assert.ok(err(dev, 'useradd ops9'));
+    assert.equal(dev.state.users.ops9, undefined);
+
+    assert.ok(err(dev, 'ip addr add 10.0.0.9/24 dev ens33'));
+    assert.notEqual(dev.state.ifaces.ens33.ip, '10.0.0.9');
+
+    assert.ok(err(dev, 'rm /etc/passwd'), 'ลบไฟล์ระบบไม่ได้');
+    assert.match(run(dev, 'ls /etc'), /passwd/, 'ไฟล์ต้องยังอยู่');
+  });
+
+  await t.test('redirect เข้าไดเรกทอรีของระบบไม่ได้ ต้องใช้ sudo tee', () => {
+    const dev = linux();
+    dev.exec('sudo mkdir -p /etc/sysctl.d');
+    assert.match(run(dev, 'echo "a = 1" > /etc/sysctl.d/x.conf'), /Permission denied/,
+      'sudo echo > file ก็ไม่ได้ผลบนเครื่องจริง เพราะ redirect ทำงานในสิทธิ์ของ shell');
+    assert.match(run(dev, 'echo "a = 1" | tee /etc/sysctl.d/x.conf'), /Permission denied/,
+      'ต่อท่อแทนก็ต้องไม่หลุดด่าน');
+    assert.equal(run(dev, 'echo "a = 1" | sudo tee /etc/sysctl.d/x.conf'), 'a = 1');
+    assert.match(run(dev, 'cat /etc/sysctl.d/x.conf'), /a = 1/);
+  });
+
+  await t.test('ใส่ sudo แล้วทำได้ตามปกติ', () => {
+    const dev = linux();
+    dev.exec('sudo systemctl start nginx');
+    assert.equal(dev.state.services.nginx.active, true);
+    dev.exec('sudo ufw enable');
+    assert.equal(dev.state.ufw.active, true);
+  });
+
+  await t.test('คำสั่งอ่านอย่างเดียวไม่ต้องใช้ sudo', () => {
+    const dev = linux();
+    assert.doesNotMatch(run(dev, 'mount'), /only root/, 'mount เปล่า ๆ คือดูรายการ');
+    assert.doesNotMatch(run(dev, 'systemctl status sshd'), /authentication/);
+    assert.doesNotMatch(run(dev, 'ip addr'), /not permitted/);
+    assert.doesNotMatch(run(dev, 'cat /etc/passwd'), /Permission/);
+  });
+
+  await t.test('สั่งกับของที่ไม่มีอยู่จริงต้องฟ้อง', () => {
+    const dev = linux();
+    assert.match(run(dev, 'sudo usermod -aG nosuchgrp student'), /group 'nosuchgrp' does not exist/);
+    assert.match(run(dev, 'kill 99999'), /No such process/);
+    assert.match(run(dev, 'sudo umount /mnt/nothing'), /not mounted/);
+  });
+
+  await t.test('เครื่องหมายคำพูดต้องกันทั้ง > และ | ไม่ให้ถูกตีความ', () => {
+    const dev = linux();
+    assert.equal(run(dev, 'echo "a|b"'), 'a|b');
+    assert.equal(run(dev, 'echo "x > y"'), 'x > y', 'ข้อความในเครื่องหมายคำพูดไม่ใช่ redirect');
+    dev.exec('echo "ping > pong" > /tmp/q.txt');
+    assert.match(run(dev, 'cat /tmp/q.txt'), /ping > pong/);
+    assert.equal(run(dev, 'ls /tmp > /dev/null'), '', '/dev/null ต้องทิ้งผล ไม่ใช่สร้างไฟล์');
   });
 });

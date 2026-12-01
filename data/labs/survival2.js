@@ -114,7 +114,7 @@ export const SURVIVAL_LABS_2 = [
       { t: 'ดูขนาดไฟล์ log แต่ละตัว', hint: 'ls -la /var/log', check: (s, h) => said(h, /ls\s+-l?a?l?a?\s+\/var\/log/i) },
       { t: 'ตรวจว่ามีการตั้ง logrotate ไว้หรือยัง', hint: 'ls -la /etc/logrotate.d', check: (s, h) => said(h, /logrotate/i) },
       { t: 'ดูเนื้อหา logrotate config ของ nginx', hint: 'cat /etc/logrotate.d/nginx', check: (s, h) => said(h, /cat\s+\/etc\/logrotate\.d/i) },
-      { t: 'สร้างไฟล์ config ใหม่ <code>/etc/logrotate.d/app</code> เพื่อหมุน log ของแอป', hint: 'echo "/var/log/app.log { daily rotate 7 compress }" > /etc/logrotate.d/app', check: s => (node(s, '/etc/logrotate.d/app')?.content || '').length > 5 },
+      { t: 'สร้างไฟล์ config ใหม่ <code>/etc/logrotate.d/app</code> เพื่อหมุน log ของแอป', hint: 'echo "/var/log/app.log { daily rotate 7 compress }"| sudo tee /etc/logrotate.d/app', check: s => (node(s, '/etc/logrotate.d/app')?.content || '').length > 5 },
       { t: 'ตรวจว่า journald ใช้พื้นที่เท่าไร', hint: 'journalctl --disk-usage', check: (s, h) => said(h, /journalctl\s+--disk-usage/i) },
       { t: 'บันทึกสรุปเหตุการณ์ลง <code>/home/student/disk-incident.txt</code>', hint: 'df -h > /home/student/disk-incident.txt', check: s => (node(s, '/home/student/disk-incident.txt')?.content || '').length > 10 },
     ],
