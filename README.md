@@ -566,6 +566,8 @@ git clone https://github.com/Kuna-PA/The-learning-center.git /opt/asd-academy
 cd /opt/asd-academy && docker compose up -d --build
 ```
 
+**ขึ้น AWS แบบละเอียดทีละขั้น** (EC2 → Elastic IP → Docker → Caddy ขอ HTTPS ให้เอง → ชี้โดเมน → สำรองขึ้น S3) อยู่ใน [INSTALL.md ข้อ 9](INSTALL.md#9-ขึ้น-aws-เปิดให้เข้าจากอินเทอร์เน็ตจริง)
+
 ให้ reverse proxy (nginx / Caddy) ครอบด้วย HTTPS แล้วชี้มาที่พอร์ต 5173
 
 สำรองข้อมูลด้วย `docker compose exec asd-academy npm run backup` — ทำได้ขณะเซิร์ฟเวอร์ยังทำงาน

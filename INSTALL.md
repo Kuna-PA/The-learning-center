@@ -273,9 +273,196 @@ cd /opt/asd-academy && git pull && docker compose up -d --build
 
 ---
 
+## 9. ขึ้น AWS (เปิดให้เข้าจากอินเทอร์เน็ตจริง)
+
+แอปนี้ต้องการสองอย่างที่ serverless ให้ไม่ได้ คือ **process ที่รันค้างไว้** กับ **ดิสก์ถาวร**
+(ฐานข้อมูลเป็นไฟล์ SQLite) จึงต้องใช้เครื่องจริง ไม่ใช่ Lambda หรือ App Runner
+
+| บริการ | เหมาะเมื่อ | ราคาคร่าว ๆ |
+|---|---|---|
+| **EC2** *(คู่มือนี้ใช้ตัวนี้)* | อยากคุมเองทุกอย่าง · มี free tier 12 เดือนแรก | `t3.micro` ~$8/เดือน (ฟรีปีแรก) + ดิสก์ 20GB ~$1.6 |
+| **Lightsail** | อยากได้ราคาคงที่ ไม่ต้องคิดเยอะ | $5–10/เดือน รวมดิสก์และทราฟฟิก |
+
+ทั้งสองตัวขั้นตอนหลังจากได้เครื่องมาแล้วเหมือนกันหมด ต่างกันแค่หน้าจอตอนสร้าง
+
+---
+
+### 9.1 สร้างเครื่อง
+
+AWS Console → **EC2** → **Launch instance**
+
+| ช่อง | ใส่อะไร | ทำไม |
+|---|---|---|
+| Name | `asd-academy` | |
+| AMI | **Ubuntu Server 24.04 LTS** | Docker ลงง่าย เอกสารเยอะ |
+| Instance type | `t3.micro` (หรือ `t3.small` ถ้าผู้เรียนเกิน 50 คน) | แอปไม่มี dependency เลย กิน RAM น้อยมาก |
+| Key pair | สร้างใหม่ แล้ว**เก็บไฟล์ .pem ไว้ให้ดี** | ไฟล์นี้คือกุญแจ SSH ทำหายแล้วเข้าเครื่องไม่ได้อีก |
+| Storage | **20 GiB gp3** | 8 GiB เริ่มต้นเล็กไปเมื่อรวม image และไฟล์สำรอง |
+
+**Security group** — เปิดแค่สามพอร์ตนี้พอ
+
+| Type | Port | Source | หมายเหตุ |
+|---|---|---|---|
+| SSH | 22 | **My IP** | อย่าเปิด `0.0.0.0/0` — จะโดนยิงรหัสทั้งวัน |
+| HTTP | 80 | `0.0.0.0/0` | ให้ Caddy ขอใบรับรองได้ และ redirect ไป HTTPS |
+| HTTPS | 443 | `0.0.0.0/0` | ทางเข้าจริงของผู้ใช้ |
+
+> **ห้ามเปิดพอร์ต 5173 ออกอินเทอร์เน็ต** — ตัวแอปพูด HTTP เปล่า ต้องให้ Caddy ครอบ HTTPS เท่านั้น
+
+### 9.2 จอง IP ให้อยู่กับที่ (Elastic IP)
+
+EC2 → **Elastic IPs** → Allocate → Associate เข้ากับ instance
+
+ถ้าไม่ทำขั้นนี้ IP จะเปลี่ยนทุกครั้งที่ stop/start เครื่อง แล้ว DNS ที่ชี้ไว้จะพังทันที
+Elastic IP ที่ผูกกับเครื่องที่เปิดอยู่ **ไม่เสียเงิน** (เสียเฉพาะตอนจองไว้เฉย ๆ ไม่ได้ใช้)
+
+### 9.3 เข้าเครื่องแล้วลง Docker
+
+```bash
+chmod 400 asd-academy.pem
+ssh -i asd-academy.pem ubuntu@<Elastic-IP>
+```
+
+```bash
+sudo apt update && sudo apt install -y docker.io docker-compose-v2 git
+sudo usermod -aG docker $USER && newgrp docker
+```
+
+### 9.4 เอาโปรเจกต์ขึ้นแล้วรัน
+
+```bash
+sudo mkdir -p /opt/asd-academy && sudo chown $USER /opt/asd-academy
+git clone https://github.com/Kuna-PA/The-learning-center.git /opt/asd-academy
+cd /opt/asd-academy
+```
+
+แก้ `docker-compose.yml` สามจุดก่อนรัน — **สำคัญ**
+
+```yaml
+    ports:
+      - "127.0.0.1:5173:5173"      # ให้เข้าได้เฉพาะจากในเครื่อง ไม่โผล่ออกเน็ต
+    environment:
+      LC_OPEN_REGISTER: "0"
+      LC_TRUST_PROXY: "1"          # ให้ตัวนับการเดารหัสเห็น IP จริงของผู้ใช้
+      LC_SECURE_COOKIE: "1"        # คุกกี้ติด Secure เพราะอยู่หลัง HTTPS
+```
+
+```bash
+docker compose up -d --build
+docker compose logs | grep -i รหัส      # รหัส admin ครั้งแรก — แสดงครั้งเดียว
+```
+
+### 9.5 ครอบ HTTPS ด้วย Caddy (ขอใบรับรองให้เอง)
+
+```bash
+sudo apt install -y debian-keyring debian-archive-keyring apt-transport-https curl
+curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list
+sudo apt update && sudo apt install -y caddy
+```
+
+เขียน `/etc/caddy/Caddyfile` ให้เหลือแค่นี้:
+
+```
+asd-academy.com, www.asd-academy.com {
+	reverse_proxy 127.0.0.1:5173
+}
+```
+
+```bash
+sudo systemctl reload caddy
+```
+
+Caddy จะขอใบรับรองจาก Let's Encrypt ให้เอง ต่ออายุให้เอง และ redirect 80 → 443 ให้เอง
+**แต่ต้องชี้ DNS มาที่เครื่องนี้ก่อน** ไม่งั้นขอใบรับรองไม่ผ่าน
+
+### 9.6 ชี้โดเมนมาที่เครื่อง
+
+ที่ผู้ให้บริการ DNS ของโดเมน (Namecheap BasicDNS / Cloudflare / อื่น ๆ) เพิ่มสองเรคคอร์ด
+
+```
+A     @      <Elastic-IP>     TTL อัตโนมัติ
+A     www    <Elastic-IP>     TTL อัตโนมัติ
+```
+
+> ถ้าใช้ Cloudflare ให้ตั้งเป็น **DNS only (เมฆสีเทา)** ตอนขอใบรับรองครั้งแรก
+> เปิด proxy ทีหลังได้เมื่อ HTTPS ขึ้นแล้ว
+
+เช็คว่าขึ้นจริงยัง:
+
+```bash
+dig +short asd-academy.com          # ต้องได้ Elastic IP
+curl -I https://asd-academy.com     # ต้องได้ HTTP/2 200
+```
+
+### 9.7 ครั้งแรกที่เข้าใช้
+
+1. เปิด `https://asd-academy.com` → ล็อกอิน `admin` ด้วยรหัสจาก log
+2. ระบบบังคับ**เปลี่ยนรหัสผ่าน**ก่อน (รหัสจาก log ผู้ดูแลเครื่องก็เห็น)
+3. จากนั้นบังคับ**ลงทะเบียน MFA** — สแกน QR ด้วยแอป authenticator
+   ถ้าทำมือถือหายและไม่มี admin คนอื่น กู้ได้ด้วย
+   `docker compose exec asd-academy npm run reset-mfa -- admin`
+4. เพิ่มบัญชีผู้เรียนที่ `#/admin/users`
+
+### 9.8 สำรองข้อมูลขึ้น S3
+
+ฐานข้อมูลอยู่ใน volume `asd-data` ถ้าเครื่องหายข้อมูลหายด้วย ต้องส่งออกนอกเครื่อง
+
+```bash
+sudo apt install -y awscli
+aws configure            # ใส่ access key ที่มีสิทธิ์เขียน bucket เท่านั้น
+```
+
+```bash
+cat > /opt/asd-academy/backup-to-s3.sh <<'EOF'
+#!/bin/bash
+set -e
+cd /opt/asd-academy
+docker compose exec -T asd-academy npm run backup
+docker compose cp asd-academy:/data/backup /tmp/asd-backup
+aws s3 sync /tmp/asd-backup s3://<ชื่อ-bucket>/asd-academy/ --delete
+rm -rf /tmp/asd-backup
+EOF
+chmod +x /opt/asd-academy/backup-to-s3.sh
+```
+
+ตั้งให้ทำทุกวันตีสอง:
+
+```bash
+(crontab -l 2>/dev/null; echo "0 2 * * * /opt/asd-academy/backup-to-s3.sh >> /var/log/asd-backup.log 2>&1") | crontab -
+```
+
+> ใช้ `npm run backup` ไม่ใช่ `cp` ไฟล์ `.db` ตรง ๆ เพราะฐานข้อมูลเปิดโหมด WAL อยู่
+> การคัดลอกไฟล์เฉย ๆ ขณะเซิร์ฟเวอร์ยังรันจะได้ข้อมูลไม่ครบ
+
+### 9.9 อัปเดตเวอร์ชันใหม่
+
+```bash
+cd /opt/asd-academy && ./backup-to-s3.sh      # สำรองก่อนเสมอ
+git pull && docker compose up -d --build
+```
+
+ข้อมูลอยู่ใน volume จึงไม่หายไปกับการ build ใหม่ · ผู้เรียนที่เปิดค้างไว้จะเห็น
+toast แจ้งว่ามีเวอร์ชันใหม่ แล้วอัปเดตให้ตอนรีเฟรช
+
+### 9.10 ปัญหาที่เจอบ่อยเฉพาะบน AWS
+
+| อาการ | สาเหตุ / วิธีแก้ |
+|---|---|
+| `curl` จากข้างนอกค้างไม่มีอะไรตอบ | Security group ยังไม่เปิด 80/443 |
+| Caddy ขอใบรับรองไม่ผ่าน | DNS ยังไม่ชี้มาที่ Elastic IP · ดู `sudo journalctl -u caddy -n 50` |
+| เข้าเว็บได้แต่ล็อกอินแล้วเด้งออก | ลืมตั้ง `LC_SECURE_COOKIE: "1"` หรือยังเข้าผ่าน `http://` อยู่ |
+| ตัวนับการเดารหัสล็อกทุกคนพร้อมกัน | ลืม `LC_TRUST_PROXY: "1"` ทุกคนเลยถูกนับเป็น IP เดียวกัน (IP ของ Caddy) |
+| IP เปลี่ยนหลัง stop/start | ไม่ได้จอง Elastic IP |
+| ดิสก์เต็ม | `docker system prune -a` ลบ image เก่าที่ไม่ใช้ |
+| หน้าเว็บไม่อัปเดตหลัง deploy | service worker แคชไว้ — `Ctrl+Shift+R` หนึ่งครั้ง |
+
+---
+
 ## ทำอะไรต่อ
 
 - เพิ่มบัญชีผู้เรียน: ล็อกอินเป็น admin แล้วไปที่ `#/admin/users`
 - เพิ่มบทเรียน/ข้อสอบ/Lab จากหน้าเว็บโดยไม่ต้องแตะโค้ด: `#/admin/content`
 - ดูความคืบหน้าของผู้เรียนทุกคน: `#/admin`
 - รายละเอียดเนื้อหา โครงสร้างโปรเจกต์ และวิธีเพิ่มเนื้อหาในโค้ด: [README.md](README.md)
+- เปิดให้เข้าจากอินเทอร์เน็ตจริงบน AWS: [ข้อ 9 ด้านบน](#9-ขึ้น-aws-เปิดให้เข้าจากอินเทอร์เน็ตจริง)
