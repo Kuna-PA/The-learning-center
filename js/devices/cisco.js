@@ -1468,7 +1468,7 @@ export function createCisco(init = {}) {
       user: ['enable', 'exit', 'ping ', 'show version', 'show clock'],
       priv: ['configure terminal', ...SHOW, 'ping ', 'write memory',
         'copy running-config startup-config', 'disable', 'exit'],
-      config: ['hostname ', 'vlan ', 'interface ', 'interface range ', 'ip default-gateway ', 'ip routing',
+      config: ['hostname ', 'vlan ', 'interface ', 'interface fa0/1', 'interface gi0/1', 'interface vlan 1', 'interface range ', 'ip default-gateway ', 'ip routing',
         'router ospf 1', 'access-list ', 'ip access-list standard ', 'ip access-list extended ',
         'ip dhcp pool ', 'ip dhcp excluded-address ', 'ip nat inside source static ',
         'ip nat inside source list ', 'ip name-server ',

@@ -355,3 +355,45 @@ test('Tab: Cisco ก็โชว์เฉพาะคำของชั้นถ
   assert.ok(r.list.every(x => !x.includes(' ')), 'ต้องเป็นคำเดียว ไม่ใช่ทั้งบรรทัด');
   assert.deepEqual(tabComplete('show ip ', c).list.includes('route'), true);
 });
+
+test('Tab: อาร์กิวเมนต์ต้องเติมให้ตรงกับที่คำสั่งนั้นรับจริง', async (t) => {
+  const lx = createDevice('linux', {});
+  lx.exec('cd /etc');
+
+  await t.test('cd เติมได้เฉพาะไดเรกทอรี', () => {
+    const r = tabComplete('cd ', lx);
+    assert.ok(r.list.length, 'ต้องมีตัวเลือก');
+    assert.ok(r.list.every(x => x.endsWith('/')),
+      'cd ไม่ควรเสนอไฟล์ธรรมดาอย่าง passwd หรือ fstab');
+  });
+
+  await t.test('คำสั่งที่มีคำสั่งย่อย ต้องเติมคำสั่งย่อย ไม่ใช่ชื่อไฟล์', () => {
+    const r = tabComplete('systemctl ', lx);
+    assert.ok(r.list.includes('start') && r.list.includes('status'));
+    assert.ok(!r.list.includes('passwd'), 'ชื่อไฟล์ใน /etc ไม่ควรโผล่มาตรงนี้');
+    assert.deepEqual(tabComplete('sudo systemctl ', lx).list, r.list, 'sudo นำหน้าก็ต้องได้เหมือนกัน');
+    assert.ok(tabComplete('ip ', lx).list.includes('addr'));
+    assert.ok(tabComplete('docker ', lx).list.includes('ps'));
+  });
+
+  await t.test('คำสั่งที่รับชื่อไฟล์ ยังเติมชื่อไฟล์เหมือนเดิม', () => {
+    assert.deepEqual(tabComplete('cat pass', lx), { value: 'cat passwd' });
+    assert.deepEqual(tabComplete('cat ', lx).list.includes('passwd'), true);
+  });
+
+  await t.test('Windows: สวิตช์แบบ /all ต้องไม่กลายเป็น path', () => {
+    const w = createDevice('windows', {});
+    assert.deepEqual(tabComplete('ipconfig /', w), { value: 'ipconfig /all' },
+      'เคยเติมเป็น "ipconfig \\D" เพราะเอา / ไปตีความเป็นตัวคั่น path');
+    const cd = tabComplete('cd ', w);
+    assert.ok(cd.value || cd.list, 'Tab ต้องใช้เติม path บน Windows ได้ ไม่ใช่เงียบ');
+  });
+
+  await t.test('Cisco: interface เสนอชื่อพอร์ตจริง', () => {
+    const c = createDevice('cisco', {});
+    c.exec('enable'); c.exec('configure terminal');
+    const r = tabComplete('interface ', c);
+    assert.ok(r.list.includes('fa0/1') && r.list.includes('vlan'),
+      'เดิมเสนอได้แต่ "range" ซึ่งไม่ใช่สิ่งที่คนพิมพ์บ่อยที่สุด');
+  });
+});

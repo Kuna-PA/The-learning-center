@@ -37,11 +37,39 @@ export function tabComplete(cur, dev) {
 
   // Linux กับ Windows มีระบบไฟล์จำลองจริง จึงเติมแบบ shell ได้
   if (typeof dev.completePath === 'function') {
-    // กำลังพิมพ์อาร์กิวเมนต์ → เติมได้เฉพาะชื่อไฟล์ในไดเรกทอรีปัจจุบัน
-    // **ห้ามตกไปใช้รายการตัวอย่างคำสั่ง** เพราะตัวอย่างมี path เต็มติดมาด้วย
-    // (เคยทำให้พิมพ์ `cat` แล้วกด Tab ตอนอยู่ /tmp กลับได้ `cat /etc/`
-    //  ซึ่งมาจากตัวอย่าง `cat /etc/passwd` กับ `cat /etc/os-release` ในรายการ)
-    if (lead.trim()) return offer(dev.completePath(token), lead);
+    if (lead.trim()) {
+      // กำลังพิมพ์อาร์กิวเมนต์ — ของที่ควรเติมขึ้นกับว่าคำสั่งนั้นรับอะไรตรงตำแหน่งนี้
+      //   ธง/พารามิเตอร์ (-tulpn, /all, -Name) → เอาจากตัวอย่างของคำสั่งนั้น
+      //   คำสั่งย่อย (systemctl start, ip addr, docker ps) → เอาจากตัวอย่างเหมือนกัน
+      //   นอกนั้น → ชื่อไฟล์จริงในไดเรกทอรีปัจจุบัน
+      //
+      // **ห้ามเอา path ในตัวอย่างมาเติม** เพราะเคยทำให้พิมพ์ `cat` แล้วกด Tab ตอนอยู่ /tmp
+      // กลับได้ `cat /etc/` ซึ่งมาจากตัวอย่าง `cat /etc/passwd` ในรายการ
+      const words = cur.trim().split(/\s+/);
+      const typing = !/\s$/.test(cur);                 // กำลังพิมพ์คำสุดท้ายอยู่ไหม
+      const skip = /^(sudo|doas)$/i.test(words[0]) ? 1 : 0;   // sudo ไม่ใช่คำสั่งจริง
+      const cmd = (words[skip] || '').toLowerCase();
+      const idx = (typing ? words.length - 1 : words.length) - skip;
+      const flagMode = /^[-/]/.test(token);
+      // "/all" เป็นสวิตช์ ไม่ใช่ path — แต่ตอนเติมชื่อไฟล์ต้องกันคำที่เป็น path ในตัวอย่างออก
+      const looksPath = (w) => /^[~./\\]/.test(w) || /[/\\]/.test(w);
+      const sub = [...new Set(all()
+        .map(c => c.trim().split(/\s+/))
+        .filter(w => w[0].toLowerCase() === cmd && w.length > idx)
+        .map(w => w[idx])
+        .filter(w => w && (flagMode || !looksPath(w))))]
+        .filter(w => w.toLowerCase().startsWith(token.toLowerCase()))
+        .sort();
+
+      if (flagMode) return offer(sub, lead, '', true);   // ธง — ไม่มีทางเป็นชื่อไฟล์
+      // ยังไม่ได้พิมพ์ขีดนำหน้า ก็ไม่ควรยัดธงให้ ("ls " ต้องได้ชื่อไฟล์ ไม่ใช่ "-la")
+      const subs = sub.filter(w => !/^[-/]/.test(w));
+      if (subs.length) return offer(subs, lead, ' ', true);
+      let hits = dev.completePath(token);
+      // cd เติมได้เฉพาะไดเรกทอรี เหมือน shell จริง
+      if (/^(cd|pushd|set-location|chdir)$/.test(cmd)) hits = hits.filter(h => /[/\\]$/.test(h));
+      return offer(hits, lead);
+    }
 
     // กำลังพิมพ์ชื่อคำสั่ง → เอาเฉพาะคำแรกของตัวอย่างแต่ละอัน แล้วเติมเว้นวรรคให้
     const names = [...new Set(all().map(c => c.trim().split(/\s+/)[0]))].sort();

@@ -150,6 +150,7 @@ export function createWindows(init = {}) {
     p = String(p).replace(/\//g, '\\');
     if (/^[a-z]:$/i.test(p)) return p + '\\';
     if (/^[a-z]:\\/i.test(p)) return p;
+    if (p === '.') return st.cwd;          // ไม่งั้น Tab ที่ไม่ได้พิมพ์ path นำหน้าจะหาอะไรไม่เจอเลย
     if (p === '..') return st.cwd.split('\\').slice(0, -1).join('\\') || 'C:\\';
     if (p.startsWith('.\\')) p = p.slice(2);
     return (st.cwd.endsWith('\\') ? st.cwd : st.cwd + '\\') + p;
@@ -169,6 +170,8 @@ export function createWindows(init = {}) {
   }
   /** รายชื่อ path ที่ขึ้นต้นด้วย token — ใช้กับปุ่ม Tab (ดูคำอธิบายฉบับเต็มใน linux.js) */
   function completePath(token) {
+    // "/all" คือสวิตช์ของคำสั่งแบบ cmd ไม่ใช่ path — เดิมแปลงเป็น "\\all" แล้วเติมมั่ว
+    if (/^[-/]/.test(String(token || ''))) return [];
     const t = String(token || '').replace(/\//g, '\\');
     const cut = t.lastIndexOf('\\');
     const dirPart = cut === -1 ? '' : t.slice(0, cut + 1);

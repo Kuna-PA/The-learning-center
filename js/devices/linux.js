@@ -2299,7 +2299,10 @@ export function createLinux(init = {}) {
     completions: () => [
       'ls -la', 'cd /etc', 'pwd', 'cat /etc/os-release', 'cat /etc/passwd', 'grep -i fail /var/log/auth.log',
       'systemctl status sshd', 'systemctl start nginx', 'systemctl enable nginx', 'systemctl restart sshd',
-      'ip a', 'ip r', 'ip addr add 192.168.10.30/24 dev ens33', 'ping 8.8.8.8', 'ss -tulpn',
+      'ip a', 'ip r', 'ip neigh', 'ip link set ens33 up',
+      // มีตัวอย่างของคำสั่งที่มีคำสั่งย่อยไว้ด้วย Tab จะได้เติมคำสั่งย่อยให้ได้
+      'docker ps', 'docker images', 'docker stats', 'docker logs web', 'docker stop web',
+      'apt update', 'apt list --installed', 'systemctl list-units --type=service', 'ip addr add 192.168.10.30/24 dev ens33', 'ping 8.8.8.8', 'ss -tulpn',
       'useradd -m -s /bin/bash ops1', 'usermod -aG sudo ops1', 'chmod 750 /home/student/scripts',
       'chown student:student /var/www/html', 'df -h', 'free -h', 'ps aux', 'find /etc -name "*.conf"',
       'ufw allow 22/tcp', 'ufw enable', 'ufw status', 'journalctl -u sshd', 'mkdir -p /backup/www',
