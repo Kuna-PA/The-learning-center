@@ -392,6 +392,33 @@ Debian ใช้ `admin` · ใส่ผิดจะขึ้น `Permission den
 > แท็บ **EC2 Instance Connect** → กด Connect จะได้หน้าจอ terminal ในเบราว์เซอร์เลย
 > (ใช้ได้กับ AMI ของ Ubuntu/Amazon Linux ที่ AWS ทำมาให้)
 
+<details>
+<summary><b>ถ้าโหลดกุญแจมาเป็นไฟล์ .ppk (รูปแบบของ PuTTY)</b></summary>
+
+ตอนสร้าง key pair AWS ให้เลือกได้สองรูปแบบ — `.pem` (OpenSSH) กับ `.ppk` (PuTTY)
+ถ้าเผลอเลือก `.ppk` ไว้ `ssh` ของ Windows จะอ่านไม่ออก มีสองทางเลือก
+
+**ทาง 1 — ใช้ PuTTY ต่อเลย ไม่ต้องแปลง**
+
+1. เปิด **PuTTY**
+2. ช่อง **Host Name** ใส่ `ubuntu@<Elastic-IP>` · Port `22`
+3. เมนูซ้าย **Connection → SSH → Auth → Credentials** → ช่อง *Private key file*
+   กด **Browse** เลือกไฟล์ `.ppk`
+4. กลับไปหน้า **Session** → ตั้งชื่อในช่อง Saved Sessions → **Save** (ครั้งหน้ากด Load ได้เลย)
+5. กด **Open**
+
+**ทาง 2 — แปลงเป็น .pem แล้วใช้ `ssh` ของ Windows** (แนะนำ เพราะใช้ `scp` ต่อได้ด้วย)
+
+เปิด **PuTTYgen** → เมนู **File → Load private key** → เลือกไฟล์ `.ppk`
+→ เมนู **Conversions → Export OpenSSH key** → ตั้งชื่อลงท้าย `.pem` → Save
+
+> ต้องทำผ่านหน้าจอ PuTTYgen เท่านั้น — `puttygen.exe` บน Windows เป็นโปรแกรมแบบ GUI
+> สั่งจากบรรทัดคำสั่งจะคืนค่า exit 0 เหมือนสำเร็จแต่ไม่ได้ไฟล์ออกมาจริง
+
+แปลงเสร็จแล้วอย่าลืมตั้งสิทธิ์ด้วย `icacls` ตามด้านบนก่อนใช้ `ssh`
+
+</details>
+
 ```bash
 sudo apt update && sudo apt install -y docker.io docker-compose-v2 git
 sudo usermod -aG docker $USER && newgrp docker
