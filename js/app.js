@@ -1721,7 +1721,9 @@ function vTerminal() {
   const isGui = pgDevice === 'windows-gui';
   const term = isGui
     ? createWindowsGui({ device: pgDevice, initial: {} })
-    : createTerminal({ device: pgDevice, height: '54vh' });
+    // อุปกรณ์อย่าง Cisco มีคำสั่งคนละชุดในแต่ละโหมด — ถ้าไม่รีเฟรชหลังรันคำสั่ง
+    // ผู้เรียนจะเข้า config mode แล้วยังเห็นตัวอย่างของ user mode ค้างอยู่
+    : createTerminal({ device: pgDevice, height: '54vh', onExec: () => showSamples() });
   $('#pg').appendChild(term.el);
   term.focus();
 
@@ -1738,10 +1740,16 @@ function vTerminal() {
     return;
   }
 
-  const list = term.device.completions ? term.device.completions().slice(0, 14) : [];
-  $('#samples').innerHTML = list.map(c => `<span class="pill" style="cursor:pointer" data-c="${esc(c)}">${esc(c)}</span>`).join('');
-  $('#samples').querySelectorAll('[data-c]').forEach(p =>
-    p.addEventListener('click', () => { term.runSilent(p.dataset.c); term.focus(); }));
+  showSamples();
+
+  function showSamples() {
+    const box = $('#samples');
+    if (!box) return;                                  // เปลี่ยนหน้าไปแล้ว
+    const list = term.device.completions ? term.device.completions().slice(0, 14) : [];
+    box.innerHTML = list.map(c => `<span class="pill" style="cursor:pointer" data-c="${esc(c)}">${esc(c)}</span>`).join('');
+    box.querySelectorAll('[data-c]').forEach(p =>
+      p.addEventListener('click', () => { term.runSilent(p.dataset.c); term.focus(); }));
+  }
 }
 
 // ---------------- PROGRESS ----------------

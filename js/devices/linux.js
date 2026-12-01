@@ -36,7 +36,6 @@ function baseFs() {
       hosts: file('127.0.0.1   localhost\n127.0.1.1   srv01\n'),
       fstab: file('UUID=8f3a-21bc  /       ext4  defaults        0 1\nUUID=1a2b-33cd  /boot   ext4  defaults        0 2\n/swap.img       none    swap  sw              0 0\n'),
       'os-release': file('NAME="Ubuntu"\nVERSION="22.04.4 LTS (Jammy Jellyfish)"\nID=ubuntu\nVERSION_ID="22.04"\n'),
-      resolv: file(''),
       'resolv.conf': file('# ไฟล์นี้ systemd-resolved เป็นคนดูแล\nnameserver 127.0.0.53\noptions edns0 trust-ad\nsearch example.co.th\n'),
       ssl: dir({ 'cert.pem': file('-----BEGIN CERTIFICATE-----\n(ใบรับรองตัวอย่างของ lab)\n-----END CERTIFICATE-----\n') }),
       ssh: dir({ sshd_config: file('#Port 22\n#PermitRootLogin prohibit-password\nPasswordAuthentication yes\n') }),
