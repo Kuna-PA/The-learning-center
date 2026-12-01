@@ -361,10 +361,36 @@ Elastic IP ที่ผูกกับเครื่องที่เปิด
 
 ### 9.3 เข้าเครื่องแล้วลง Docker
 
+ไฟล์ `.pem` คือกุญแจ SSH — AWS ให้ดาวน์โหลด **ครั้งเดียวตอนสร้าง key pair**
+ปกติจะอยู่ใน `Downloads` ทำหายแล้วโหลดซ้ำไม่ได้
+
+**macOS / Linux**
+
 ```bash
-chmod 400 asd-academy.pem
-ssh -i asd-academy.pem ubuntu@<Elastic-IP>
+chmod 400 ~/Downloads/asd-academy.pem
+ssh -i ~/Downloads/asd-academy.pem ubuntu@<Elastic-IP>
 ```
+
+**Windows (PowerShell)** — Windows 10/11 มี `ssh` ติดมาให้แล้ว ไม่ต้องลง PuTTY
+
+```powershell
+icacls "$env:USERPROFILE\Downloads\asd-academy.pem" /inheritance:r /grant:r "$($env:USERNAME):(R)"
+ssh -i "$env:USERPROFILE\Downloads\asd-academy.pem" ubuntu@<Elastic-IP>
+```
+
+> บรรทัด `icacls` จำเป็นเสมอบน Windows — ถ้าข้ามไป `ssh` จะปฏิเสธด้วย
+> **UNPROTECTED PRIVATE KEY FILE** เพราะไฟล์กุญแจยังเปิดให้ผู้ใช้อื่นในเครื่องอ่านได้
+> (`/inheritance:r` ตัดสิทธิ์ที่สืบทอดมาจากโฟลเดอร์ทิ้ง แล้วให้สิทธิ์อ่านเฉพาะตัวเอง)
+
+ชื่อผู้ใช้ขึ้นกับ AMI ที่เลือก — **Ubuntu ใช้ `ubuntu`** · Amazon Linux ใช้ `ec2-user` ·
+Debian ใช้ `admin` · ใส่ผิดจะขึ้น `Permission denied (publickey)`
+
+ครั้งแรกจะถามว่า `Are you sure you want to continue connecting?` ให้พิมพ์ `yes`
+(เป็นการจำลายนิ้วมือของเครื่องไว้ ครั้งต่อไปไม่ถามอีก)
+
+> **ถ้าทำไฟล์ .pem หาย** ยังเข้าได้ทางอื่น: EC2 → เลือกเครื่อง → ปุ่ม **Connect** →
+> แท็บ **EC2 Instance Connect** → กด Connect จะได้หน้าจอ terminal ในเบราว์เซอร์เลย
+> (ใช้ได้กับ AMI ของ Ubuntu/Amazon Linux ที่ AWS ทำมาให้)
 
 ```bash
 sudo apt update && sudo apt install -y docker.io docker-compose-v2 git
