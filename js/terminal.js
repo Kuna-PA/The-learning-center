@@ -1,5 +1,6 @@
 // ---------- คอมโพเนนต์ Command Prompt ที่ใช้ร่วมกันทั้ง Lab และ Playground ----------
 import { createDevice, DEVICE_LABELS } from './devices/index.js';
+import { commandFailed } from './devices/util.js';
 
 const esc = s => String(s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -179,12 +180,8 @@ export function createTerminal({ device, initial = {}, onExec, height }) {
     catch (e) { out = [{ s: 'ข้อผิดพลาดภายใน emulator: ' + e.message, c: 'err' }]; }
 
     // คำสั่งที่ "ล้มเหลวทั้งหมด" จะไม่ถูกนับว่าทำแล้ว — พิมพ์ผิดต้องไม่ผ่าน task
-    // (ping ที่ไม่ตอบ หรือ grep ที่เจอบางไฟล์ ยังถือว่าคำสั่งทำงานสำเร็จ)
-    const anyErr = out.some(o => o && typeof o === 'object' && o.c === 'err');
-    const anyOk = out.some(o => typeof o === 'string'
-      ? o.trim() !== ''
-      : (o && o.c !== 'err' && String(o.s).trim() !== ''));
-    const failed = anyErr && !anyOk;
+    // กฎอยู่ใน devices/util.js เพื่อให้เทสต์ยันกฎตัวเดียวกับที่ใช้จริง
+    const failed = commandFailed(out);
     if (cmd.trim() && !failed) { history.push(cmd.trim()); history.abs.push(abs); }
 
     if (out.length === 1 && out[0] === '\x00CLEAR') { clear(); }

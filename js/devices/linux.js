@@ -74,11 +74,55 @@ function baseFs() {
   });
 }
 
+/**
+ * ตัดบรรทัดเป็น token แบบเดียวกับ shell จริง — รู้จักทั้งเครื่องหมายคำพูดและ backslash
+ *
+ * ของเดิมใช้ regex ก้อนเดียว `/"([^"]*)"|'([^']*)'|(\S+)/` ซึ่งไม่รู้จัก backslash เลย
+ * ผู้เรียนพิมพ์ `arp -a\ll` จึงได้ token `-a\ll` ส่งต่อไปดิบ ๆ แล้วคำสั่งที่ไม่ตรวจ flag
+ * ก็ทำงานให้ตามปกติ — ทั้งที่บน Linux จริง bash จะกิน backslash ทิ้งก่อน กลายเป็น `-all`
+ * แล้ว arp จะฟ้อง `invalid option -- 'l'` (ผู้เรียนรายงานเข้ามาจริง)
+ *
+ * กฎที่ทำตาม bash
+ *   นอกเครื่องหมายคำพูด : `\X` → `X` ทุกตัว
+ *   ใน "..."            : `\` มีผลเฉพาะหน้า `$` `` ` `` `"` `\` นอกนั้นเก็บไว้ทั้งคู่
+ *                         (เพื่อให้ `echo -e "a\nb"` ยังส่ง `\n` ต่อไปได้)
+ *   ใน '...'            : ไม่มี escape อะไรเลย
+ */
 function shTokens(line) {
+  const s = String(line);
   const out = [];
-  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
-  let m;
-  while ((m = re.exec(line))) out.push(m[1] ?? m[2] ?? m[3]);
+  let cur = '', started = false, i = 0;
+  const push = () => { if (started) { out.push(cur); cur = ''; started = false; } };
+
+  while (i < s.length) {
+    const c = s[i];
+
+    if (/\s/.test(c)) { push(); i++; continue; }
+
+    if (c === '\\') {
+      // backslash ตัวท้ายบรรทัด = การต่อบรรทัดของ bash ที่นี่ไม่มีบรรทัดถัดไป จึงตัดทิ้ง
+      if (i + 1 >= s.length) { i++; continue; }
+      cur += s[i + 1]; started = true; i += 2; continue;
+    }
+
+    if (c === '"') {
+      i++; started = true;
+      while (i < s.length && s[i] !== '"') {
+        if (s[i] === '\\' && i + 1 < s.length && /["$`\\]/.test(s[i + 1])) { cur += s[i + 1]; i += 2; }
+        else { cur += s[i]; i++; }
+      }
+      i++; continue;
+    }
+
+    if (c === "'") {
+      i++; started = true;
+      while (i < s.length && s[i] !== "'") { cur += s[i]; i++; }
+      i++; continue;
+    }
+
+    cur += c; started = true; i++;
+  }
+  push();
   return out;
 }
 
@@ -352,16 +396,14 @@ export function createLinux(init = {}) {
 
     // ---- ip neigh — ตาราง ARP (v4) หรือ NDP (v6) ----
     if (['n', 'neigh', 'neighbor', 'neighbour'].includes(a[0])) {
-      const rows = Object.entries(st.ifaces).filter(([n, i]) => n !== 'lo' && i.ip);
+      if (v6) {
+        const rows = Object.entries(st.ifaces).filter(([n, i]) => n !== 'lo' && i.ip);
+        if (!rows.length) return [D('(ตารางว่าง)')];
+        return rows.map(([n, i]) => `${linkLocal(i.mac)} dev ${n} lladdr ${i.mac} router REACHABLE`);
+      }
+      const rows = neighRows();
       if (!rows.length) return [D('(ตารางว่าง)')];
-      const out = [];
-      rows.forEach(([n, i]) => {
-        if (v6) { out.push(`${linkLocal(i.mac)} dev ${n} lladdr ${i.mac} router REACHABLE`); return; }
-        const base = i.ip.split('.').slice(0, 3).join('.');
-        out.push(`${base}.1 dev ${n} lladdr 00:0c:29:11:00:01 REACHABLE`);
-        out.push(`${base}.24 dev ${n} lladdr a4:5e:60:c1:22:01 STALE`);
-      });
-      return out;
+      return rows.map(r => `${r.ip} dev ${r.dev} lladdr ${r.mac} ${r.state}`);
     }
 
     if (!a.length || ['a', 'addr', 'address'].includes(a[0])) {
@@ -1234,6 +1276,115 @@ export function createLinux(init = {}) {
    *
    * คืนข้อความที่เครื่องจริงตอบ ไม่ใช่คำอธิบายของเราเอง
    */
+  /**
+   * เพื่อนบ้านในตาราง ARP — แหล่งข้อมูลเดียวที่ทั้ง `ip neigh` และ `arp` ใช้ร่วมกัน
+   * เดิมต่างคนต่างประกอบบรรทัดเอง ถ้าวันหนึ่งแก้ที่เดียวอีกที่จะเพี้ยนตามไม่รู้ตัว
+   */
+  function neighRows() {
+    const out = [];
+    for (const [dev, i] of Object.entries(st.ifaces)) {
+      if (dev === 'lo' || !i.ip) continue;
+      const base = i.ip.split('.').slice(0, 3).join('.');
+      out.push({ ip: `${base}.1`, mac: '00:0c:29:11:00:01', dev, state: 'REACHABLE' });
+      out.push({ ip: `${base}.24`, mac: 'a4:5e:60:c1:22:01', dev, state: 'STALE' });
+    }
+    return out.filter(r => !(st.arpDeleted || []).includes(r.ip));
+  }
+
+  /** ข้อความ usage ของ arp ตัวจริงจาก net-tools — ขึ้นทุกครั้งที่ flag ผิด */
+  const ARP_USAGE = () => [
+    'Usage:',
+    '  arp [-vn]  [<HW>] [-i <if>] [-a] [<hostname>]             <-Display ARP cache',
+    '  arp [-v]          [-i <if>] -d  <host> [pub]              <-Delete ARP entry',
+    '  arp [-vnD] [<HW>] [-i <if>] -f  [<filename>]              <-Add entry from file',
+    '  arp [-v]   [<HW>] [-i <if>] -s  <host> <hwaddr> [temp]    <-Add entry',
+  ].map(D);
+
+  /**
+   * arp ของ net-tools
+   *
+   * ของเดิมเขียนไว้บรรทัดเดียวว่า `out = ipCmd(['neigh'])` ซึ่งมีปัญหาสองข้อ
+   *   1. โยน args ทิ้งทั้งหมด — พิมพ์ flag อะไรมาก็ได้ตารางเดิมเสมอ ผู้เรียนพิมพ์ผิด
+   *      แล้วไม่มีอะไรเตือน (มีคนพิมพ์ `arp -a\ll` แล้วได้คำตอบถูกต้อง จึงรายงานเข้ามา)
+   *   2. พ่นรูปแบบของ `ip neigh` ออกมา ซึ่งหน้าตาคนละอย่างกับ arp จริง
+   *      ผู้เรียนที่เอาไปเทียบกับเครื่องจริงจะเจอคนละแบบ
+   */
+  function arpCmd(args) {
+    const SHORT = 'aenvDdsfiH';          // flag ตัวเดียวทั้งหมดที่ net-tools รองรับ
+    const LONG = {
+      '--all': 'a', '--numeric': 'n', '--verbose': 'v', '--delete': 'd',
+      '--device': 'i', '--set': 's', '--file': 'f', '--hw-type': 'H',
+    };
+    const flags = new Set();
+    const rest = [];
+
+    for (const a of args) {
+      if (a === '--help') return ARP_USAGE();
+      if (a.startsWith('--')) {
+        if (!(a in LONG)) return [E(`arp: unrecognized option '${a}'`), ...ARP_USAGE()];
+        flags.add(LONG[a]);
+        continue;
+      }
+      if (a.startsWith('-') && a.length > 1) {
+        for (const ch of a.slice(1)) {
+          // ฟ้องตัวแรกที่ผิดแล้วหยุด เหมือน getopt จริง ไม่ไล่ฟ้องทีเดียวทั้งพวง
+          if (!SHORT.includes(ch)) return [E(`arp: invalid option -- '${ch}'`), ...ARP_USAGE()];
+          flags.add(ch);
+        }
+        continue;
+      }
+      rest.push(a);
+    }
+
+    // ---- ลบรายการ: แก้ตาราง ARP ของเคอร์เนล ต้องเป็น root ----
+    if (flags.has('d')) {
+      const host = rest[0];
+      if (!host) return [E('arp: need host name'), ...ARP_USAGE()];
+      if (st.user !== 'root') return [E('SIOCDARP: Operation not permitted')];
+      st.arpDeleted = [...(st.arpDeleted || []), host];
+      return [];
+    }
+    if (flags.has('s')) {
+      if (rest.length < 2) return [E('arp: need host name and hardware address'), ...ARP_USAGE()];
+      if (st.user !== 'root') return [E('SIOCSARP: Operation not permitted')];
+      return [];
+    }
+
+    let rows = neighRows();
+    const dev = flags.has('i') ? rest.shift() : null;   // -i กินชื่อ interface ตัวถัดไป
+    if (dev) {
+      if (!st.ifaces[dev]) return [E(`arp: ${dev}: unknown interface`)];
+      rows = rows.filter(r => r.dev === dev);
+    }
+    if (rest.length) rows = rows.filter(r => r.ip === rest[0] || st.hosts?.[rest[0]] === r.ip);
+    if (!rows.length) {
+      return rest.length ? [`${rest[0]} (${rest[0]}) -- no entry`] : [D('(ตารางว่าง)')];
+    }
+
+    // ชื่อเครื่องที่รู้จัก — arp จะแปลงให้เว้นแต่สั่ง -n
+    const nameOf = (ip) => {
+      if (flags.has('n')) return '?';
+      if (ip === st.gateway) return '_gateway';
+      const hit = Object.entries(st.hosts || {}).find(([, v]) => v === ip);
+      return hit ? hit[0] : '?';
+    };
+
+    // -a = รูปแบบ BSD ซึ่งเป็นแบบที่บทเรียนสอนและคนใช้กันจริง
+    if (flags.has('a')) {
+      return rows.map(r => `${nameOf(r.ip)} (${r.ip}) at ${r.mac} [ether] on ${r.dev}`);
+    }
+    // ไม่ใส่ flag หรือ -e = ตารางแบบ Linux
+    // ช่อง Address แสดงชื่อเครื่องถ้าแปลงกลับได้ ซึ่งเป็นเหตุผลเดียวที่ -n มีอยู่
+    // ถ้าสองแบบให้ผลเหมือนกันเป๊ะ ผู้เรียนจะไม่มีทางเห็นว่า -n ทำอะไร
+    return [
+      H(`${pad('Address', 24)} ${pad('HWtype', 7)} ${pad('HWaddress', 19)} ${pad('Flags Mask', 21)} Iface`),
+      ...rows.map((r) => {
+        const name = nameOf(r.ip);
+        return `${pad(name === '?' ? r.ip : name, 24)} ${pad('ether', 7)} ${pad(r.mac, 19)} ${pad('C', 21)} ${r.dev}`;
+      }),
+    ];
+  }
+
   const ROOT_ONLY = {
     systemctl: (a) => (/^(start|stop|restart|reload|enable|disable|mask|unmask|daemon-reload)$/.test(a[0] || '')
       ? `Failed to ${a[0]} ${a[1] || ''}: Interactive authentication required.` : null),
@@ -1272,6 +1423,92 @@ export function createLinux(init = {}) {
       && /^(add|del|delete|set|replace|flush)$/.test(a[1] || '') ? 'RTNETLINK answers: Operation not permitted' : null),
     'fail2ban-client': (a) => (a[0] === 'status' ? null : 'ERROR   Permission denied to socket'),
   };
+
+  /**
+   * ชุด option ที่แต่ละคำสั่งรองรับจริง — ไว้ปฏิเสธ flag ที่ไม่มีอยู่
+   *
+   * เดิมทุกคำสั่งรับ flag อะไรก็ได้แล้วให้ผลเหมือนเดิมเป๊ะ ผู้เรียนพิมพ์ `free -Zq`
+   * หรือ `arp -a\ll` จะได้คำตอบที่ถูกต้องโดยไม่มีอะไรบอกว่าพิมพ์ผิด แล้วพอไปเจอ
+   * เครื่องจริงถึงเพิ่งรู้ว่าคำสั่งนั้นใช้ไม่ได้ — ผู้เรียนรายงานเข้ามาจริงจาก Lab 1X
+   *
+   * คุมเฉพาะกลุ่มคำสั่ง "ดูสถานะ" ที่ชุด option นิ่งและตรวจสอบได้แน่ชัด
+   * คำสั่งอย่าง ls / grep / find ที่มี option เป็นร้อยตัวไม่เอาเข้าตาราง เพราะถ้าลืมใส่
+   * สักตัว ผู้เรียนที่พิมพ์ถูกจะโดนปฏิเสธ ซึ่งแย่กว่าปล่อยให้พิมพ์ผิดแล้วผ่าน
+   *
+   * ตัวเลขใน ss คือ -4/-6 (เลือกตระกูล IP) จึงต้องมีอยู่ในชุดด้วย
+   */
+  const FLAGS = {
+    free:     'bkmgthslwcV',
+    df:       'aBhHiklPtTvx',
+    du:       'abcdhklmsxBDHLPSX0',
+    uptime:   'phsV',
+    who:      'abdHlmpqrstTuA',
+    w:        'husfoVin',
+    last:     'adFinRstwxfp',
+    lsblk:    'abDdefhiJlmnoOpPrsStTxz',
+    lscpu:    'abcehJpsxyV',
+    lsmod:    '',
+    id:       'aZgGnruz',
+    dmesg:    'CcDdEeFfHhkLlnPrSsTtuwxWz',
+    ifconfig: 'asv',
+    netstat:  'aAcCeFghiIlMnNoprstuvwxZ',
+    ss:       'abdDeEfFHiKlmnNoOprstuwxzZ0123456',
+    vgs:      'aoOvS',
+    lvs:      'aoOvS',
+    pvs:      'aoOvS',
+    vmstat:   'afmnsdDpSwt',
+    date:     'dfIrRsu',
+    dig:      'bcfkmpqtvxy46',
+    host:     'aAcCdilNrRstTUvVwW46m',
+    ping:     'aAbBcdDfhiIlLmMnOpqQsStTUvVwW46',
+    ping6:    'aAbBcdDfhiIlLmMnOpqQsStTUvVwW46',
+    top:      'bcdEeHinoOpsSuUw1',
+    journalctl: 'abDefFghklmMnNopqrStuUx',
+    systemctl: 'afhHlMnopPqrstTuiV',
+    // -Z ของ iptables คือสั่งล้างตัวนับ (zero counters) ไม่ใช่ flag มั่ว
+    iptables: 'ACDIRLSFZNXEPhjpsdiomtvnx',
+    iostat:   'cdhjkmNptVxyz',
+  };
+
+  /**
+   * flag ที่ "กินค่าต่อท้าย" ได้ เช่น `ping -c1` `last -n5` `du -d2`
+   * ต้องรู้ไว้ ไม่งั้นจะอ่าน 1 ใน -c1 เป็น flag อีกตัวแล้วปฏิเสธคำสั่งที่พิมพ์ถูก
+   * (ผมเขียนตัวตรวจรอบแรกโดยลืมข้อนี้ แล้ว `ping -c1 192.168.10.1` ก็ถูกปฏิเสธทันที)
+   */
+  const ARG_FLAGS = {
+    df: 'Btx', du: 'BdXt', free: 'sc', last: 'nfts', lsblk: 'oex',
+    dmesg: 'nlsF', journalctl: 'noputgMDSUb', systemctl: 'tponMHs',
+    iptables: 'ACDIRLSNXEPjpsdiomt', top: 'dnpuUow', iostat: 'pjt',
+    dig: 'bcfkmpqtxy', host: 'ctWRm', netstat: 'AT', ss: 'oFDN',
+    date: 'dfIrs', lscpu: 'pb', vgs: 'oOS', lvs: 'oOS', pvs: 'oOS',
+    ping: 'cistWwIMpQSlm', ping6: 'cistWwIMpQSlm', vmstat: 'p',
+  };
+
+  /**
+   * flag ตัวแรกที่ไม่มีอยู่จริง — คืน null ถ้าทุกตัวถูกต้อง
+   *
+   * ไม่ตรวจ option แบบยาว (--xxx) เพราะชุดของมันยาวและต่างกันไปตามเวอร์ชัน
+   * มากเกินกว่าจะยืนยันได้ — ปล่อยผ่านดีกว่าปฏิเสธของที่ผู้เรียนพิมพ์ถูก
+   */
+  function badFlag(cmd, args) {
+    const ok = FLAGS[cmd];
+    if (ok === undefined) return null;
+    const takesArg = ARG_FLAGS[cmd] || '';
+    for (const a of args) {
+      if (!/^-[^-]/.test(a)) continue;      // ข้าม --long, ตัวเลขลบ และ argument ธรรมดา
+      const body = a.slice(1);
+      for (let i = 0; i < body.length; i++) {
+        const ch = body[i];
+        if (!ok.includes(ch)) return ch;
+        // flag ที่กินค่า — ที่เหลือในก้อนนี้คือค่าของมัน ไม่ใช่ flag อีกต่อไป
+        if (takesArg.includes(ch)) break;
+        // กันพลาดชั้นสอง: ถ้าที่เหลือเป็นตัวเลขล้วน ให้ถือว่าเป็นค่า
+        // เผื่อ flag ที่กินค่าได้แต่ผมไม่ได้ใส่ไว้ในตารางข้างบน
+        if (/^\d+$/.test(body.slice(i + 1))) break;
+      }
+    }
+    return null;
+  }
 
   /** ไดเรกทอรีของระบบ — ผู้ใช้ธรรมดาเขียนหรือลบของข้างในไม่ได้ */
   const SYS_DIR = /^\/(etc|usr|bin|sbin|lib|boot|var|opt|srv|root)(\/|$)/;
@@ -1335,6 +1572,14 @@ export function createLinux(init = {}) {
     }
 
     // ด่านสิทธิ์ — ต้องมาก่อนทำงานจริง ไม่งั้นของถูกแก้ไปแล้วค่อยฟ้องก็สาย
+    // flag ที่ไม่มีอยู่จริงต้องถูกปฏิเสธก่อนทำอะไรทั้งสิ้น เหมือน getopt บนเครื่องจริง
+    // ตรวจก่อนด่าน root ด้วย เพราะเครื่องจริงก็ฟ้อง option ผิดก่อนจะไปถึงเรื่องสิทธิ์
+    const bad = badFlag(cmd, args);
+    if (bad !== null) {
+      return [E(`${cmd}: invalid option -- '${bad}'`),
+        D(`Try '${cmd} --help' for more information.`)];
+    }
+
     if (st.user !== 'root' && ROOT_ONLY[cmd]) {
       const msg = ROOT_ONLY[cmd](args);
       if (msg) return [E(msg)];
@@ -1655,7 +1900,7 @@ export function createLinux(init = {}) {
       }
       case 'ip': out = ipCmd(args); break;
       case 'ifconfig': out = ipCmd(['a']); break;
-      case 'arp': out = ipCmd(['neigh']); break;
+      case 'arp': out = arpCmd(args); break;
       case 'ethtool': {
         const dev = args.filter(x => !x.startsWith('-'))[0];
         const i = st.ifaces[dev];

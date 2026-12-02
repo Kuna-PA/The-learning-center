@@ -10,6 +10,26 @@ export const OK = s => ({ s, c: 'okc' });     // success line
 export const D = s => ({ s, c: 'dimc' });     // dim line
 export const H = s => ({ s, c: 'hl' });       // highlight
 
+/**
+ * คำสั่งนี้ "ล้มเหลวทั้งหมด" ไหม — ใช้ตัดสินว่าจะนับเป็นประวัติที่ผ่าน task หรือไม่
+ *
+ * อยู่ที่นี่เพื่อให้ js/terminal.js กับเทสต์ใช้กฎเดียวกันจริง ๆ ไม่ใช่ต่างคนต่างคัดลอกไป
+ * (เคยคัดลอกไปเขียนในเทสต์แล้วเขียนเงื่อนไขพลาด เทสต์จึงเขียวทั้งที่ของจริงพัง)
+ *
+ * บรรทัดสีจางไม่นับเป็นผลลัพธ์ — มันคือข้อความประกอบอย่างบล็อก usage ที่ตามหลัง error
+ * ถ้านับ คำสั่งที่พิมพ์ flag ผิดจะดู "สำเร็จ" เพราะมี usage ตามมา แล้ว task จะติ๊กให้เอง
+ * ส่วนบรรทัดข้อความธรรมดายังนับเหมือนเดิม (ping ที่ไม่ตอบ หรือ grep ที่เจอบางไฟล์)
+ */
+export function commandFailed(out) {
+  const lines = out || [];
+  const anyErr = lines.some(o => o && typeof o === 'object' && o.c === 'err');
+  if (!anyErr) return false;
+  const anyOk = lines.some(o => (typeof o === 'string'
+    ? o.trim() !== ''
+    : !!o && o.c !== 'err' && o.c !== 'dimc' && String(o.s).trim() !== ''));
+  return !anyOk;
+}
+
 export function isIp(v) {
   if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(v)) return false;
   return v.split('.').every(o => +o >= 0 && +o <= 255);
